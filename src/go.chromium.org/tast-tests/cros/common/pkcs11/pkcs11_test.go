@@ -5,8 +5,18 @@
 package pkcs11
 
 import (
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
+	"math/big"
 	"testing"
+	"time"
 
 	"go.chromium.org/tast/core/errors"
 )
@@ -180,5 +190,94 @@ func TestParseCertsCertReaderFailure(t *testing.T) {
 
 	if _, err := parseAndReadCerts(sections, fakeCertReaderFailure); err == nil {
 		t.Error("Expected error from parseAndReadCerts")
+	}
+}
+
+func makeSelfSignedCertPEM(t *testing.T, pub, priv interface{}) string {
+	t.Helper()
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, pub, priv)
+	if err != nil {
+		t.Fatalf("Failed to create test certificate: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestKcerPkcs11IDHexRSA(t *testing.T) {
+	priv, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("Failed to generate RSA key: %v", err)
+	}
+	certPEM := makeSelfSignedCertPEM(t, &priv.PublicKey, priv)
+
+	got, err := KcerPkcs11IDHex(certPEM)
+	if err != nil {
+		t.Fatalf("KcerPkcs11IDHex(RSA) failed: %v", err)
+	}
+	wantHash := sha1.Sum(priv.PublicKey.N.Bytes())
+	want := hex.EncodeToString(wantHash[:])
+	if got != want {
+		t.Errorf("KcerPkcs11IDHex(RSA) = %q, want %q", got, want)
+	}
+}
+
+func TestKcerPkcs11IDHexEC(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		curve     elliptic.Curve
+		pointSize int
+	}{
+		{"P256", elliptic.P256(), 1 + 2*32},
+		{"P384", elliptic.P384(), 1 + 2*48},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			priv, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
+			if err != nil {
+				t.Fatalf("Failed to generate EC key: %v", err)
+			}
+			certPEM := makeSelfSignedCertPEM(t, &priv.PublicKey, priv)
+
+			got, err := KcerPkcs11IDHex(certPEM)
+			if err != nil {
+				t.Fatalf("KcerPkcs11IDHex(%s) failed: %v", tc.name, err)
+			}
+			ecdhPub, err := priv.PublicKey.ECDH()
+			if err != nil {
+				t.Fatalf("ECDH() failed: %v", err)
+			}
+			point := ecdhPub.Bytes()
+			if len(point) != tc.pointSize || point[0] != 0x04 {
+				t.Fatalf("Unexpected uncompressed X9.62 point: len=%d, prefix=0x%x", len(point), point[0])
+			}
+			wantHash := sha1.Sum(point)
+			want := hex.EncodeToString(wantHash[:])
+			if got != want {
+				t.Errorf("KcerPkcs11IDHex(%s) = %q, want %q", tc.name, got, want)
+			}
+		})
+	}
+}
+
+func TestKcerPkcs11IDHexErrors(t *testing.T) {
+	if _, err := KcerPkcs11IDHex("not a pem"); err == nil {
+		t.Error("Expected error for invalid PEM")
+	}
+
+	badDER := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not der")}))
+	if _, err := KcerPkcs11IDHex(badDER); err == nil {
+		t.Error("Expected error for invalid DER certificate")
+	}
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("Failed to generate Ed25519 key: %v", err)
+	}
+	edCertPEM := makeSelfSignedCertPEM(t, pub, priv)
+	if _, err := KcerPkcs11IDHex(edCertPEM); err == nil {
+		t.Error("Expected error for unsupported Ed25519 public key")
 	}
 }

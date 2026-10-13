@@ -6,7 +6,12 @@ package pkcs11
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/rsa"
+	"crypto/sha1"
 	"crypto/x509"
+	"encoding/hex"
+	"encoding/pem"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -459,6 +464,94 @@ func (p *Chaps) ImportPEMKeyAndCertBySlot(ctx context.Context, scratchpadPath, p
 	}
 
 	return result, nil
+}
+
+// KcerPkcs11IDHex computes the hex-encoded PKCS#11 CKA_ID that ChromeOS Kcer
+// expects when matching a certificate to its private key in Chaps (matching
+// kcer::internal::GetPkcs11IdFromSpki and MakePkcs11Id in Chromium): SHA-1 of
+// the unsigned big-endian RSA modulus or uncompressed X9.62 EC public key point
+// (or the raw bytes if shorter than or equal to SHA-1 size).
+func KcerPkcs11IDHex(certPEM string) (string, error) {
+	block, _ := pem.Decode([]byte(certPEM))
+	if block == nil {
+		return "", errors.New("failed to decode certificate PEM")
+	}
+	parsedCert, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to parse certificate")
+	}
+
+	var pubKeyBytes []byte
+	switch pub := parsedCert.PublicKey.(type) {
+	case *rsa.PublicKey:
+		pubKeyBytes = pub.N.Bytes()
+	case *ecdsa.PublicKey:
+		ecdhPub, err := pub.ECDH()
+		if err != nil {
+			return "", errors.Wrap(err, "failed to convert EC public key to uncompressed X9.62 point")
+		}
+		pubKeyBytes = ecdhPub.Bytes()
+	default:
+		return "", errors.Errorf("unsupported public key type %T (expected RSA or ECDSA)", parsedCert.PublicKey)
+	}
+
+	if len(pubKeyBytes) <= sha1.Size {
+		return hex.EncodeToString(pubKeyBytes), nil
+	}
+	ckaID := sha1.Sum(pubKeyBytes)
+	return hex.EncodeToString(ckaID[:]), nil
+}
+
+// InstallSystemCertKeyPair imports a PEM-encoded private key and certificate
+// into the Chaps system TPM token and returns the PKCS#11 object ID and a
+// cleanup function that removes the imported objects. If objID is empty, the
+// Kcer-compatible CKA_ID is derived from certPEM via KcerPkcs11IDHex.
+func (p *Chaps) InstallSystemCertKeyPair(ctx context.Context, privKeyPEM, certPEM, objID string) (string, func(context.Context), error) {
+	if objID == "" {
+		var err error
+		objID, err = KcerPkcs11IDHex(certPEM)
+		if err != nil {
+			return "", nil, errors.Wrap(err, "failed to compute PKCS#11 CKA_ID for cert")
+		}
+	}
+
+	systemSlot, err := p.utility.GetTokenForUser(ctx, "" /* system token */)
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to get system token slot")
+	}
+
+	out, err := p.runner.Run(ctx, "mktemp", "-d", "/tmp/pkcs11_system_cert.XXXXXX")
+	if err != nil {
+		return "", nil, errors.Wrap(err, "failed to create scratchpad directory")
+	}
+	scratchpadPath := strings.TrimSpace(string(out))
+	defer func() {
+		if _, err := p.runner.Run(ctx, "rm", "-rf", scratchpadPath); err != nil {
+			testing.ContextLogf(ctx, "Failed to remove scratchpad directory %q: %v", scratchpadPath, err)
+		}
+	}()
+
+	// Clear any leftover object with the same ID before importing.
+	_ = p.ClearObjectsOfAllType(ctx, systemSlot, objID)
+
+	if _, err := p.ImportPEMKeyAndCertBySlot(
+		ctx,
+		scratchpadPath,
+		privKeyPEM,
+		certPEM,
+		objID,
+		systemSlot,
+		"", /* system token */
+	); err != nil {
+		return "", nil, errors.Wrap(err, "failed to import cert and key into system slot")
+	}
+
+	cleanup := func(cleanupCtx context.Context) {
+		if err := p.ClearObjectsOfAllType(cleanupCtx, systemSlot, objID); err != nil {
+			testing.ContextLogf(cleanupCtx, "Failed to clear system slot objects with ID %q: %v", objID, err)
+		}
+	}
+	return objID, cleanup, nil
 }
 
 // generateAttrListForCopyObject is a simple helper function that converts a map from string to string to a string that can be passed to p11_replay --copy_object as --attr_list parameter.

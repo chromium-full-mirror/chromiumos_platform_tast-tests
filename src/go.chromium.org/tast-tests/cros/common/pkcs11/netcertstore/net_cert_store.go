@@ -230,22 +230,10 @@ func (s *Store) InstallCertKeyPair(ctx context.Context, key, certificate string)
 
 // InstallSystemCertKeyPair installs a key and its certificate into the system slot of TPM.
 // key is the private key in PEM format; certificate is the certificate in PEM format.
-// The returned identifier is the ID to the object when inserted into the user token.
+// The returned identifier is the ID to the object when inserted into the system token.
 // The caller is responsible to cleanup the installed cert and key.
 func (s *Store) InstallSystemCertKeyPair(ctx context.Context, key, certificate string) (string, func(context.Context), error) {
-	// Generate the identifier.
-	id := s.NextID()
-
-	// Call chaps to import the key and cert.
-	if _, err := s.chaps.ImportPEMKeyAndCertBySlot(ctx, scratchpadPath, key, certificate, id, s.SystemToken.Slot, "" /* username */); err != nil {
-		return "", nil, errors.Wrap(err, "failed to import")
-	}
-	c := func(ctx context.Context) {
-		if err := s.chaps.ClearObjectsOfAllType(ctx, s.SystemToken.Slot, id); err != nil {
-			testing.ContextLog(ctx, "Failed to clear objects with ID: ", id)
-		}
-	}
-	return id, c, nil
+	return s.chaps.InstallSystemCertKeyPair(ctx, key, certificate, s.NextID())
 }
 
 // UpdateTokenInfo updates the label, pin and slot values of the store.
