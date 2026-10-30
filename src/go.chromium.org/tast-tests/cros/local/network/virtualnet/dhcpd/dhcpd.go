@@ -29,6 +29,7 @@ option dhcp-renewal-time 3600;
 option dhcp-rebinding-time 7200;
 
 subnet6 {{.subnet}} {
+       prefix6 {{.short_prefix}} {{.short_prefix}} /63;
        prefix6 {{.delegated_prefix}} {{.delegated_prefix}} /64;
 }
 `
@@ -57,8 +58,9 @@ type Option = func(*dhcpd)
 
 // WithDHCPPD enables DHCPv6-PD server function in dhcpd. subnet specifies the
 // DHCP subnet, and must be of at least /63 size. The second address in subnet
-// will be used as the gateway address, and the second /64 in the subnet will be
-// delegated to IA_PD clients.
+// will be used as the gateway address. Both a /63 pool and a /64 pool (the
+// second /64 in the subnet) are configured so that dhcpd only delegates the
+// /64 pool when the IA_PD client explicitly requests a /64 prefix-length hint.
 func WithDHCPPD(subnet *subnet.IPv6Subnet) Option {
 	return func(d *dhcpd) {
 		d.subnet = subnet
@@ -87,6 +89,7 @@ func (d *dhcpd) Start(ctx context.Context, env *env.Env) error {
 		d.delegatedPrefix = d.subnet.GetSecondSlash64()
 
 		confVals["subnet"] = d.subnet.String()
+		confVals["short_prefix"] = d.subnet.IP.String()
 		confVals["delegated_prefix"] = d.delegatedPrefix.IP.String()
 
 		// Install gateway address.

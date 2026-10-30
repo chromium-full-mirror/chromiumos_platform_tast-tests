@@ -11,6 +11,7 @@ import (
 	"go.chromium.org/tast-tests/cros/common/shillconst"
 	"go.chromium.org/tast-tests/cros/common/testexec"
 	"go.chromium.org/tast-tests/cros/local/arc"
+	"go.chromium.org/tast-tests/cros/local/network/addrutil"
 	arcnet "go.chromium.org/tast-tests/cros/local/network/arc"
 	"go.chromium.org/tast-tests/cros/local/network/ping"
 	"go.chromium.org/tast-tests/cros/local/network/routing"
@@ -116,6 +117,25 @@ func DHCPPD(ctx context.Context, s *testing.State) {
 	// Wait for service to be online.
 	if err := testEnv.ShillService.WaitForProperty(ctx, shillconst.ServicePropertyState, shillconst.ServiceStateOnline, 15*time.Second); err != nil {
 		s.Fatal("Failed to wait for service online: ", err)
+	}
+
+	// Verify that the host received the /64 delegated prefix (second /64 of
+	// subnet) rather than the /63 prefix, and configured prefix::2 on the host
+	// interface.
+	wantHostIPv6 := subnet.GetSecondSlash64().GetAddrEndWith(2)
+	if err := testing.Poll(ctx, func(ctx context.Context) error {
+		hostAddrs, err := addrutil.ReadInterfaceAddresses(testEnv.Router.VethOutName)
+		if err != nil {
+			return err
+		}
+		for _, ip := range hostAddrs.IPv6Addrs {
+			if ip.Equal(wantHostIPv6) {
+				return nil
+			}
+		}
+		return errors.Errorf("host IPv6 addrs %v do not contain expected /64 delegated address %s", hostAddrs.IPv6Addrs, wantHostIPv6)
+	}, &testing.PollOptions{Timeout: 15 * time.Second}); err != nil {
+		s.Fatal("Failed to verify /64 DHCPv6-PD address on host: ", err)
 	}
 
 	// Add route for return traffic in router with host as next hop.
