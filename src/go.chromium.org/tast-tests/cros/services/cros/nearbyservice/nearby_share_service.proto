@@ -21,6 +21,9 @@ service NearbyShareService {
   // Close releases the resources obtained by New.
   rpc CloseChrome(google.protobuf.Empty) returns (google.protobuf.Empty) {}
 
+  // Reset resets the Chrome session state between tests.
+  rpc Reset(google.protobuf.Empty) returns (google.protobuf.Empty) {}
+
   // CrOSSetup configures Nearby Share on a ChromeOS device.
   rpc CrOSSetup(CrOSSetupRequest) returns (google.protobuf.Empty) {}
 

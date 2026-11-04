@@ -21,6 +21,7 @@ import (
 	nearbyCommon "go.chromium.org/tast-tests/cros/common/nearbyshare"
 	"go.chromium.org/tast-tests/cros/services/cros/nearbyservice"
 	"go.chromium.org/tast/core/dut"
+	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/rpc"
 	"go.chromium.org/tast/core/ssh/linuxssh"
 	"go.chromium.org/tast/core/testing"
@@ -303,7 +304,15 @@ func (f *nearbyShareFixture) TearDown(ctx context.Context, s *testing.FixtState)
 	}
 }
 
-func (f *nearbyShareFixture) Reset(ctx context.Context) error { return nil }
+func (f *nearbyShareFixture) Reset(ctx context.Context) error {
+	if _, err := f.sender.Reset(ctx, &empty.Empty{}); err != nil {
+		return errors.Wrap(err, "failed to reset sender")
+	}
+	if _, err := f.receiver.Reset(ctx, &empty.Empty{}); err != nil {
+		return errors.Wrap(err, "failed to reset receiver")
+	}
+	return nil
+}
 
 // PreTest is run before each test in the fixture..
 func (f *nearbyShareFixture) PreTest(ctx context.Context, s *testing.FixtTestState) {

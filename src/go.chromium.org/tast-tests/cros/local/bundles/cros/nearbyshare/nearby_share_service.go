@@ -143,6 +143,48 @@ func (n *NearbyService) CloseChrome(ctx context.Context, req *empty.Empty) (*emp
 	return &empty.Empty{}, err
 }
 
+// Reset resets the Chrome session state between tests.
+func (n *NearbyService) Reset(ctx context.Context, req *empty.Empty) (*empty.Empty, error) {
+	if n.cr == nil {
+		return nil, errors.New("Chrome not available")
+	}
+	if n.tconn == nil {
+		return nil, errors.New("TestConn not available")
+	}
+	if err := n.cr.Responded(ctx); err != nil {
+		return nil, errors.Wrap(err, "existing Chrome connection is unusable")
+	}
+	if n.senderSurface != nil {
+		if err := n.senderSurface.Close(ctx); err != nil {
+			testing.ContextLog(ctx, "Closing SendSurface failed: ", err)
+		}
+		n.senderSurface = nil
+	}
+	if n.receiverSurface != nil {
+		if err := n.receiverSurface.Close(ctx); err != nil {
+			testing.ContextLog(ctx, "Closing ReceiveSurface failed: ", err)
+		}
+		n.receiverSurface = nil
+	}
+	n.fileNames = nil
+	if n.downloadsPath != "" {
+		if err := nearbytestutils.ClearCrOSDownloads(ctx, n.downloadsPath); err != nil {
+			return nil, errors.Wrap(err, "failed to clear contents of the CrOS downloads folder")
+		}
+	}
+	st, err := lockscreen.GetState(ctx, n.tconn)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to get lockscreen state")
+	}
+	if st.Locked {
+		return nil, errors.New("screen is locked")
+	}
+	if err := n.cr.ResetState(ctx); err != nil {
+		return nil, errors.Wrap(err, "failed resetting existing Chrome session")
+	}
+	return &empty.Empty{}, nil
+}
+
 // StartLogging starts logging at the start of a test.
 func (n *NearbyService) StartLogging(ctx context.Context, req *empty.Empty) (*empty.Empty, error) {
 	n.btsnoopCmd = bluetooth.StartBTSnoopLogging(n.s.ServiceContext(), filepath.Join(os.TempDir(), nearbycommon.BtsnoopLog))
