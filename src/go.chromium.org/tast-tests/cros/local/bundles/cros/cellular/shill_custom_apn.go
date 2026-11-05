@@ -20,10 +20,6 @@ import (
 	"go.chromium.org/tast/core/testing"
 )
 
-type shillCellularCustomAPNTestParam struct {
-	TestNewAPNUIRevamp bool
-}
-
 func init() {
 	testing.AddTest(&testing.Test{
 		Func:           ShillCustomApn,
@@ -33,21 +29,12 @@ func init() {
 		BugComponent:   "b:167157", // ChromeOS > Platform > Connectivity > Cellular
 		Attr:           []string{"group:cellular", "cellular_unstable", "cellular_sim_active"},
 		Data:           []string{"test_no_apns.pbf"},
-		Params: []testing.Param{{
-			Name: "set_apn",
-			Val:  shillCellularCustomAPNTestParam{false},
-		}, {
-			Name: "set_user_apn_list",
-			Val:  shillCellularCustomAPNTestParam{true},
-		}},
-		Fixture: "cellularNoUIResetShillProfileOnPostTest.ehide",
-		Timeout: 6 * time.Minute,
+		Fixture:        "cellularNoUIResetShillProfileOnPostTest.ehide",
+		Timeout:        6 * time.Minute,
 	})
 }
 
 func ShillCustomApn(ctx context.Context, s *testing.State) {
-	params := s.Param().(shillCellularCustomAPNTestParam)
-	testNewAPNUIRevamp := params.TestNewAPNUIRevamp
 	modbOverrideProto := "test_no_apns.pbf"
 	modem, err := modemmanager.NewModemWithSim(ctx)
 	if err != nil {
@@ -76,10 +63,8 @@ func ShillCustomApn(ctx context.Context, s *testing.State) {
 			testing.ContextLog(ctx, "Failed to clear the initial EPS bearer settings: ", err)
 		}
 
-		if testNewAPNUIRevamp {
-			if err := helper.ClearCustomAPNList(ctx); err != nil {
-				testing.ContextLog(ctx, "Failed to clear cellular.CustomAPNList: ", err)
-			}
+		if err := helper.ClearCustomAPNList(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to clear cellular.CustomAPNList: ", err)
 		}
 	}(clearAttachCtx)
 	defer cancel()
@@ -129,11 +114,6 @@ func ShillCustomApn(ctx context.Context, s *testing.State) {
 	if err != nil {
 		s.Fatal("Cannot find known APNs: ", err)
 	}
-	// For SetApn, if any connection succeeds, the APN will be set as the last good APN,
-	// and it will be added to the end of the try list. In this case, any other APNs might
-	// fail to connect, but they will fallback to the last good APN and succeed. Take this
-	// into consideration when comparing the test APN to the last connected APN.
-	lastMatchingGoodAPN := ""
 	optionalAPNExist := false
 	optionalAPNSucceeded := false
 	counter := 0
@@ -156,54 +136,27 @@ func ShillCustomApn(ctx context.Context, s *testing.State) {
 			}
 		}
 
-		if testNewAPNUIRevamp {
-			apn := knownAPN.GetAPNForShill()
-			counter++
-			var apns = []map[string]string{}
-			// Skip this on verizon otherwise the round robin breaks. b/289540816
-			isL850MR8AndLower, _, _, err := cellular.ModemFwMatch(ctx, cellular.ModemFwFilterL850MR8AndLower)
-			if err != nil {
-				s.Fatal("Failed to check the modem FW version: ", err)
+		apn := knownAPN.GetAPNForShill()
+		counter++
+		var apns = []map[string]string{}
+		// Skip this on verizon otherwise the round robin breaks. b/289540816
+		isL850MR8AndLower, _, _, err := cellular.ModemFwMatch(ctx, cellular.ModemFwFilterL850MR8AndLower)
+		if err != nil {
+			s.Fatal("Failed to check the modem FW version: ", err)
+		}
+		if !(carrier == cellular.CarrierVerizon && isL850MR8AndLower) {
+			wrongApn := make(map[string]string)
+			for k, v := range apn {
+				wrongApn[k] = v
 			}
-			if !(carrier == cellular.CarrierVerizon && isL850MR8AndLower) {
-				wrongApn := make(map[string]string)
-				for k, v := range apn {
-					wrongApn[k] = v
-				}
-				// Add a different wrong-apn every time to avoid throttling algorithms in the modem.
-				wrongApn[shillconst.DevicePropertyCellularAPNInfoApnName] = fmt.Sprintf("wrong-apn%d", counter)
-				// Start with a wrong APN to ensure the round robin works correctly.
-				apns = append(apns, wrongApn)
-			}
-			apns = append(apns, apn)
-			if err = helper.SetCustomAPNList(ctx, apns); err != nil {
-				s.Fatal("Unable to set the custom APN: ", err)
-			}
-		} else {
-			ipType, okIPType := knownAPN.APNInfo[shillconst.DevicePropertyCellularAPNInfoApnIPType]
-			auth, okAuth := knownAPN.APNInfo[shillconst.DevicePropertyCellularAPNInfoApnAuthentication]
-			if knownAPN.IsAttachAPN() {
-				// Skip known ipv4v6 and ipv6 APNs, since Cellular.APN doesn't support the ip_type field.
-				// Skip known PAP APNs, since Cellular.APN doesn't support the authentication field.
-				if (okIPType && (ipType == shillconst.DevicePropertyCellularAPNInfoApnIPTypeIPv4v6 || ipType == shillconst.DevicePropertyCellularAPNInfoApnIPTypeIPv6)) ||
-					(okAuth && (auth == shillconst.DevicePropertyCellularAPNInfoApnAuthenticationPap)) {
-					continue
-				}
-			}
-
-			if okIPType {
-				// Remove ip_type since the UI never sends that value.
-				delete(knownAPN.APNInfo, shillconst.DevicePropertyCellularAPNInfoApnIPType)
-			}
-			if okAuth {
-				// Remove authentication since the UI never sends that value.
-				delete(knownAPN.APNInfo, shillconst.DevicePropertyCellularAPNInfoApnAuthentication)
-			}
-
-			if err = helper.SetAPN(ctx, knownAPN.GetAPNForShill()); err != nil {
-				s.Fatal("Unable to set the custom APN: ", err)
-			}
-
+			// Add a different wrong-apn every time to avoid throttling algorithms in the modem.
+			wrongApn[shillconst.DevicePropertyCellularAPNInfoApnName] = fmt.Sprintf("wrong-apn%d", counter)
+			// Start with a wrong APN to ensure the round robin works correctly.
+			apns = append(apns, wrongApn)
+		}
+		apns = append(apns, apn)
+		if err = helper.SetCustomAPNList(ctx, apns); err != nil {
+			s.Fatal("Unable to set the custom APN: ", err)
 		}
 
 		if knownAPN.Optional {
@@ -222,10 +175,6 @@ func ShillCustomApn(ctx context.Context, s *testing.State) {
 			if knownAPN.Optional {
 				continue
 			}
-			// Tmobile rarely provides an IPv4, so we cannot set the tmobile APN using SetApn because that API only allows IPv4.
-			if carrier == cellular.CarrierTmobile && !testNewAPNUIRevamp {
-				err = cellular.TagKnownBug(ctx, err, "b/290425429")
-			}
 			s.Fatal("Unable to Connect to Service: ", err)
 		}
 
@@ -240,44 +189,32 @@ func ShillCustomApn(ctx context.Context, s *testing.State) {
 		testing.ContextLog(ctx, "serviceLastAttachAPN: ", serviceLastAttachAPN)
 		testing.ContextLog(ctx, "serviceAPN: ", serviceLastGoodAPN)
 
-		apn := serviceLastAttachAPN[shillconst.DevicePropertyCellularAPNInfoApnName]
+		apnName := serviceLastAttachAPN[shillconst.DevicePropertyCellularAPNInfoApnName]
 		expectedAPN := knownAPN.APNInfo[shillconst.DevicePropertyCellularAPNInfoApnName]
 		// Some US carriers allow any attach APN, so the test should not fail if the APN matches the wrong one inserted by the test.
-		ignoreAttachMismatch := testNewAPNUIRevamp && strings.HasPrefix(apn, "wrong-apn")
-		if knownAPN.IsAttachAPN() && apn != expectedAPN && !ignoreAttachMismatch {
+		ignoreAttachMismatch := strings.HasPrefix(apnName, "wrong-apn")
+		if knownAPN.IsAttachAPN() && apnName != expectedAPN && !ignoreAttachMismatch {
 			if knownAPN.Optional {
 				testing.ContextLog(ctx, "ignoreAttachMismatch. Continue")
 				continue
 			}
 			var err error = nil
-			if apn == "" {
+			if apnName == "" {
 				err = cellular.TagKnownBugOnModem(ctx, err, "b/245968064", cellular.ModemFwFilterL850MR7AndLower)
 				if dutVariant == "vell_fm350" {
 					err = cellular.TagKnownBugOnModem(ctx, err, "b/269275283", cellular.ModemFwFilterFM350MR3AndLower)
 				}
 			}
-			s.Fatalf("Last Attach APN doesn't match: got %q, want %q. %s", apn, expectedAPN, cellular.ErrorToCleanString(err))
+			s.Fatalf("Last Attach APN doesn't match: got %q, want %q. %s", apnName, expectedAPN, cellular.ErrorToCleanString(err))
 		}
 
-		apn = serviceLastGoodAPN[shillconst.DevicePropertyCellularAPNInfoApnName]
+		apnName = serviceLastGoodAPN[shillconst.DevicePropertyCellularAPNInfoApnName]
 		// Tmobile and EE allow any Default APN, so the test should not fail if the APN matches the wrong one inserted by the test.
-		ignoreDefaultMismatch := testNewAPNUIRevamp && (carrier == cellular.CarrierTmobile || carrier == cellular.CarrierEEUK) && strings.HasPrefix(apn, "wrong-apn")
-		// Rogers allows the NULL APN, so ignore that case.
-		carrierAllowsNullDefaultAPN := carrier == cellular.CarrierRoger || carrier == cellular.CarrierAtt
-		ignoreDefaultMismatch = ignoreDefaultMismatch || (!testNewAPNUIRevamp && carrierAllowsNullDefaultAPN && apn == "")
-		if apn != expectedAPN && !ignoreDefaultMismatch {
-			// We reach this point when shill connected to cellular, but with a different APN.
-			// This is considered a failure to connect, unless the APN is optional.
-			// This usually happens with SetApn if an early APN succeeds, but latter connections use a wrong APN.
-			// SetApn still adds the LastGoodApn in the try list.
-			if !testNewAPNUIRevamp && knownAPN.Optional && lastMatchingGoodAPN != "" && apn == lastMatchingGoodAPN {
-				testing.ContextLog(ctx, "ignoreDefaultMismatch. Continue")
-				continue
-			}
-			err := cellular.TagKnownBugOnModem(ctx, err, "b/268529296", cellular.ModemFwFilterFM350MR3AndLower)
-			s.Fatalf("Last good APN doesn't match: got %q, want %q. %s", apn, expectedAPN, cellular.ErrorToCleanString(err))
+		ignoreDefaultMismatch := (carrier == cellular.CarrierTmobile || carrier == cellular.CarrierEEUK) && strings.HasPrefix(apnName, "wrong-apn")
+		if apnName != expectedAPN && !ignoreDefaultMismatch {
+			err = cellular.TagKnownBugOnModem(ctx, nil, "b/268529296", cellular.ModemFwFilterFM350MR3AndLower)
+			s.Fatalf("Last good APN doesn't match: got %q, want %q. %s", apnName, expectedAPN, cellular.ErrorToCleanString(err))
 		}
-		lastMatchingGoodAPN = apn
 
 		ipv4, ipv6, err := helper.GetNetworkProvisionedCellularIPTypes(ctx)
 		if err != nil {

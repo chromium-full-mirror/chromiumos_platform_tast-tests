@@ -131,7 +131,6 @@ func initializeCarrierAPNs() map[Carrier][]KnownAPN {
 		},
 		CarrierVerizon: []KnownAPN{
 			KnownAPN{Optional: false, APNInfo: map[string]interface{}{apn: "vzwinternet", ipType: ipv4v6, source: "ui"}, APNTypes: []string{typeDefault}},
-			KnownAPN{Optional: false, APNInfo: map[string]interface{}{apn: "vzwinternet", source: "ui"}, APNTypes: []string{typeDefault}},
 		},
 		// Japan
 		CarrierKDDI: []KnownAPN{
@@ -286,9 +285,6 @@ func (knownAPN KnownAPN) GetAPNForShill() map[string]string {
 	ret := make(map[string]string, len(knownAPN.APNInfo))
 	for k, v := range knownAPN.APNInfo {
 		ret[k] = v.(string)
-	}
-	if knownAPN.IsAttachAPN() {
-		ret[shillconst.DevicePropertyCellularAPNInfoApnAttach] = shillconst.DevicePropertyCellularAPNInfoApnAttachTrue
 	}
 	ret[shillconst.DevicePropertyCellularAPNInfoApnTypes] = strings.Join(knownAPN.APNTypes, ",")
 	return ret

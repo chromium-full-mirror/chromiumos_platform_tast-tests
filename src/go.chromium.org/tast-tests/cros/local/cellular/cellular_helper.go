@@ -1448,21 +1448,6 @@ func (h *Helper) getCellularServiceProperty(ctx context.Context, propertyName st
 	return info, nil
 }
 
-// SetAPN sets the Custom/OTHER APN property `Cellular.APN`.
-func (h *Helper) SetAPN(ctx context.Context, apn map[string]string) error {
-	ctx, st := timing.Start(ctx, "Helper.SetApn")
-	defer st.End()
-
-	service, err := h.FindServiceForDevice(ctx)
-	if err != nil {
-		return errors.Wrap(err, "failed to get Cellular Service")
-	}
-	if err := service.SetProperty(ctx, shillconst.ServicePropertyCellularAPN, apn); err != nil {
-		return errors.Wrap(err, "failed to set Cellular.APN")
-	}
-	return nil
-}
-
 // SetCustomAPNList sets the new APN revamp UI property `Cellular.CustomAPNList`.
 func (h *Helper) SetCustomAPNList(ctx context.Context, apns []map[string]string) error {
 	ctx, st := timing.Start(ctx, "Helper.SetCustomAPNList")

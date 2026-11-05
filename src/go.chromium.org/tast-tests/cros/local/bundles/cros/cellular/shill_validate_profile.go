@@ -18,10 +18,6 @@ import (
 	"go.chromium.org/tast/core/testing"
 )
 
-type shillValidateProfileTestParam struct {
-	TestNewAPNUIRevamp bool
-}
-
 func init() {
 	testing.AddTest(&testing.Test{
 		Func:           ShillValidateProfile,
@@ -33,13 +29,6 @@ func init() {
 		Data:           []string{"callbox_attach_ipv4_incorrect_apn.pbf", "test_profile.txt"},
 		Fixture:        "cellular",
 		Timeout:        3 * time.Minute,
-		Params: []testing.Param{{
-			Name: "old_ui",
-			Val:  shillValidateProfileTestParam{false},
-		}, {
-			Name: "revamp_apn_ui",
-			Val:  shillValidateProfileTestParam{true},
-		}},
 	})
 }
 
@@ -51,8 +40,6 @@ func ShillValidateProfile(ctx context.Context, s *testing.State) {
 		tempFilePath       = "/var/cache/shill/temp_profile.txt"
 		apn                = "callbox-ipv4"
 	)
-	params := s.Param().(shillValidateProfileTestParam)
-	testNewAPNUIRevamp := params.TestNewAPNUIRevamp
 	// Test steps:
 	// - Verify that shill connects with an empty profile and default modb.
 	// - Load incorrectAPNProto and verify shill connects with the fallback APN.
@@ -114,10 +101,8 @@ func ShillValidateProfile(ctx context.Context, s *testing.State) {
 	newProfile := strings.Replace(string(testProfile), "#ICCID_NUMBER#", iccid, -1)
 	newProfile = strings.Replace(string(newProfile), "#IMSI_NUMBER#", imsi, -1)
 	// When using the revamp, keep both values, since most users will still have the old `Cellular.APN` values, as those are not deleted.
-	apnInfo := "Cellular.APN.version=2\nCellular.APN.apn_types=DEFAULT,IA\nCellular.APN.apn=" + apn
-	if testNewAPNUIRevamp {
-		apnInfo = apnInfo + "\n" + `Cellular.CustomAPNList=[{"apn":"` + apn + `","apn_source":"ui","apn_types":"DEFAULT,IA","id":"99","version":"2"}]`
-	}
+	apnInfo := "Cellular.APN.version=2\nCellular.APN.apn_types=DEFAULT,IA\nCellular.APN.apn=" + apn +
+		"\n" + `Cellular.CustomAPNList=[{"apn":"` + apn + `","apn_source":"ui","apn_types":"DEFAULT,IA","id":"99","version":"2"}]`
 	newProfile = strings.Replace(string(newProfile), "#APN_INFO#", apnInfo, -1)
 
 	s.Log("After update: ", newProfile)
