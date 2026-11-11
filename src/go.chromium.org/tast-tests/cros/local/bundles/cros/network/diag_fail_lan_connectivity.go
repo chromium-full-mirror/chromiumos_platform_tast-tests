@@ -23,7 +23,7 @@ func init() {
 		},
 		BugComponent: "b:1166446",
 		SoftwareDeps: []string{"chrome"},
-		Attr:         []string{"group:mainline", "informational"},
+		Attr:         []string{"group:mainline", "informational", "group:network", "network_platform"},
 		// Use ehide to hide the Ethernet interface.
 		Fixture: "networkDiagnosticsShillReset.ehide",
 	})

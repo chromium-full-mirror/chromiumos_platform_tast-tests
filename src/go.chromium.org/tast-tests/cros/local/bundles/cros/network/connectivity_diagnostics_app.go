@@ -25,7 +25,7 @@ func init() {
 		},
 		BugComponent: "b:1166446",
 		SoftwareDeps: []string{"chrome"},
-		Attr:         []string{"group:mainline", "informational", "group:release-health", "release-health_network"},
+		Attr:         []string{"group:mainline", "informational", "group:release-health", "release-health_network", "group:network", "network_platform"},
 		Timeout:      chrome.LoginTimeout + (30 * time.Second),
 	})
 }

@@ -38,7 +38,7 @@ func init() {
 		},
 		BugComponent: "b:1166446",
 		SoftwareDeps: []string{"chrome", "no_qemu"},
-		Attr:         []string{"group:mainline"},
+		Attr:         []string{"group:mainline", "group:network", "network_platform"},
 		Fixture:      "networkDiagnosticsShillReset",
 		Params: []testing.Param{{
 			// Note: Shill ignores empty or malformed nameservers, so only non-functional

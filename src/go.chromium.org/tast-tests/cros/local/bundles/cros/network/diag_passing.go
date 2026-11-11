@@ -33,7 +33,7 @@ func init() {
 		},
 		SoftwareDeps: []string{"chrome", "no_qemu"},
 		BugComponent: "b:1166446",
-		Attr:         []string{"group:mainline", "informational"},
+		Attr:         []string{"group:mainline", "informational", "group:network", "network_platform"},
 		Fixture:      "networkDiagnostics",
 		// TODO(b/397688448): Some test cases are disabled as they are
 		// consistently failing. Reenable them after the issue is fixed.
