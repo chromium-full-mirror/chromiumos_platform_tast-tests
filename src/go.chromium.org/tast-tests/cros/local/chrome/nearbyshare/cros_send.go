@@ -98,6 +98,7 @@ func (s *SendSurface) WaitForShareTarget(ctx context.Context, receiverName strin
 // The transfer will begin pending the receiver's confirmation.
 // The timeout specifies how long to wait for the receiver to be found in the list of available share targets.
 func (s *SendSurface) SelectShareTarget(ctx context.Context, receiverName string, timeout time.Duration) error {
+	waitStart := time.Now()
 	if err := s.WaitForShareTarget(ctx, receiverName, timeout); err != nil {
 		return errors.Wrap(err, "failed to wait for share target")
 	}
@@ -106,11 +107,21 @@ func (s *SendSurface) SelectShareTarget(ctx context.Context, receiverName string
 	if err := testing.Sleep(ctx, 2*time.Second); err != nil {
 		return errors.Wrap(err, "failed to sleep")
 	}
-	if err := s.conn.Eval(ctx, selectedShareTargetJS+`=`+findShareTargetJS(receiverName), nil); err != nil {
-		return errors.Wrap(err, "failed to assign selectedShareTarget")
+	remaining := timeout
+	if timeout > 0 {
+		remaining = timeout - time.Since(waitStart)
+		if remaining <= 0 {
+			remaining = time.Second
+		}
 	}
-	if err := s.conn.Eval(ctx, onNextJS, nil); err != nil {
-		return errors.Wrap(err, "failed to call onNext to transition to confirmation")
+	// Wait until the share target is present after sleeping, assign
+	// selectedShareTarget, and invoke onNext_() in a single JS turn so a
+	// BLE advertisement refresh cannot drop the target between polling,
+	// assignment, and transition.
+	targetJS := findShareTargetJS(receiverName)
+	selectTargetJS := fmt.Sprintf("(() => { const target = %s; if (!target) return false; %s = target; %s; return true; })()", targetJS, selectedShareTargetJS, onNextJS)
+	if err := s.conn.WaitForExprFailOnErrWithTimeout(ctx, selectTargetJS, remaining); err != nil {
+		return errors.Wrapf(err, "select share target %q after sleep", receiverName)
 	}
 	return nil
 }

@@ -180,6 +180,36 @@ func (f *nearbyShareFixture) SetUp(ctx context.Context, s *testing.FixtState) in
 	if err := nearbyshare.CrOSSetup(ctx, tconn, cr, f.crosDataUsage, f.crosVisibility, crosDisplayName); err != nil {
 		s.Fatal("Failed to set up Nearby Share: ", err)
 	}
+	crosConfigDone := time.Now()
+
+	// Set the Android device as an allowed contact if the CrOS visibility setting is 'Some contacts'.
+	if f.crosVisibility == nearbycommon.VisibilitySelectedContacts && f.crosSelectAndroidAsContact {
+		androidContact := androidUsername
+		if loggedIn {
+			val, ok := s.Var("android_username")
+			if !ok {
+				s.Fatal("android_username var must be provided if skipping Android login for a 'Some contacts' visibility test. Please provide the username of the connected Android device")
+			}
+			androidContact = val
+		}
+
+		func() {
+			nearbySettings, err := nearbyshare.LaunchNearbySettings(ctx, tconn, cr)
+			if err != nil {
+				s.Fatal("Failed to launch OS settings: ", err)
+			}
+			defer func() {
+				if err := nearbySettings.Close(cleanupCtx); err != nil {
+					s.Log("Failed to close OS settings: ", err)
+				}
+			}()
+
+			if err := nearbySettings.SetAllowedContacts(ctx, androidContact); err != nil {
+				s.Fatal("Failed to set allowed contacts: ", err)
+			}
+		}()
+		crosConfigDone = time.Now()
+	}
 
 	// Check if Android settings need to be updated. Keep name the same though.
 	v, err := androidDevice.GetVisibility(ctx)
@@ -190,9 +220,32 @@ func (f *nearbyShareFixture) SetUp(ctx context.Context, s *testing.FixtState) in
 	if err != nil {
 		s.Fatal("Failed to read Android Data Usage setting: ", err)
 	}
+	crosUsesContactCerts := f.crosVisibility != nearbycommon.VisibilityNoOne
+	androidUsesContactCerts := f.androidVisibility != nearbysnippet.NearbySharingVisibility_VISIBILITY_HIDDEN &&
+		f.androidVisibility != nearbysnippet.NearbySharingVisibility_VISIBILITY_EVERYONE
+	androidSynced := false
 	if f.androidDataUsage != d || f.androidVisibility != v {
 		if err := configureAndroidNearbySettings(ctx, androidDevice, f.androidDataUsage, f.androidVisibility, androidDeviceName); err != nil {
 			s.Fatal("Failed to configure Android Nearby Share settings: ", err)
+		}
+		androidSynced = f.androidVisibility != nearbysnippet.NearbySharingVisibility_VISIBILITY_HIDDEN
+	}
+	if !androidSynced && (crosUsesContactCerts || androidUsesContactCerts) {
+		const certUploadWait = 3 * time.Second
+		if remaining := certUploadWait - time.Since(crosConfigDone); remaining > 0 {
+			// GoBigSleepLint: Wait for CrOS to finish uploading its public
+			// certificates after CrOSSetup/SetAllowedContacts before syncing
+			// on Android (b/579269050). Polling is not feasible here because
+			// neither the chrome://nearby Mojo settings API nor
+			// chrome.settingsPrivate exposes the internal
+			// nearby_sharing.scheduler.upload_local_device_certificates pref
+			// to Tast, and Chrome flushes on-disk Preferences asynchronously.
+			if err := testing.Sleep(ctx, remaining); err != nil {
+				s.Fatal("Waiting before Android certificate sync: ", err)
+			}
+		}
+		if err := androidDevice.Sync(ctx); err != nil {
+			s.Fatalf("Syncing Android contacts and certificates for %q: %v", androidDeviceName, err)
 		}
 	}
 
@@ -231,28 +284,6 @@ func (f *nearbyShareFixture) SetUp(ctx context.Context, s *testing.FixtState) in
 		s.Fatal("Failed to get Android attributes for reporting: ", err)
 	}
 	f.androidAttributes = androidAttributes
-
-	// Set the Android device as an allowed contact if the CrOS visibility setting is 'Some contacts'.
-	if f.crosVisibility == nearbycommon.VisibilitySelectedContacts && f.crosSelectAndroidAsContact {
-		nearbySettings, err := nearbyshare.LaunchNearbySettings(ctx, tconn, cr)
-		if err != nil {
-			s.Fatal("Failed to launch OS settings: ", err)
-		}
-		defer nearbySettings.Close(ctx)
-
-		androidContact := androidUsername
-		if loggedIn {
-			if val, ok := s.Var("android_username"); ok {
-				androidContact = val
-			} else {
-				s.Fatal("android_username var must be provided if skipping Android login for a 'Some contacts' visibility test. Please provide the username of the connected Android device")
-			}
-		}
-
-		if err := nearbySettings.SetAllowedContacts(ctx, androidContact); err != nil {
-			s.Fatal("Failed to set allowed contacts: ", err)
-		}
-	}
 
 	// TODO(crbug/1189962): To save the btsnoop logs for the duration of each test, we need to start this command in PreTest and kill it in PostTest.
 	// The only way to do that at the moment is to initialize it with the fixture's context, since PreTest's context is cancelled when it returns and the command won't run.
