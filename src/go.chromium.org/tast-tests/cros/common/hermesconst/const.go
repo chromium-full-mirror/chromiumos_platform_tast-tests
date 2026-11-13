@@ -91,5 +91,6 @@ const (
 	ErrorMalformedResponse    = "org.chromium.Hermes.Error.MalformedResponse"
 	ErrorNeedConfirmationCode = "org.chromium.Hermes.Error.NeedConfirmationCode"
 	ErrorTestProfileInProd    = "org.chromium.Hermes.Error.TestProfileInProd"
+	ErrorUnknown              = "org.chromium.Hermes.Error.Unknown"
 	ErrorUnsupported          = "org.chromium.Hermes.Error.Unsupported"
 )
