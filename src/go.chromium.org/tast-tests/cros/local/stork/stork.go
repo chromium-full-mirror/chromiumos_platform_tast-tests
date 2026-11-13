@@ -31,12 +31,25 @@ const (
 	gtsTestProfileListKey    = "gtsTestProfileList"
 	maxDownloadAttemptsValue = 5
 	profileStatusValue       = "RELEASED"
-	profileClassValue        = "OPERATIONAL"
 	generateSMDSEventValue   = true
 
 	// Returned in Stork response.
 	sessionIDKey  = "sessionId"
 	matchingIDKey = "matchingId"
+)
+
+// ProfileClass values accepted by Stork.
+const (
+	ProfileClassTest         = "TEST"
+	ProfileClassProvisioning = "PROVISIONING"
+	ProfileClassOperational  = "OPERATIONAL"
+)
+
+// ProfilePolicyRule values accepted by Stork.
+const (
+	PolicyRuleUpdateControl = "PPR_UPDATE_CONTROL"
+	PolicyRuleDoNotDisable  = "PPR1"
+	PolicyRuleDoNotDelete   = "PPR2"
 )
 
 // curl command constants.
@@ -72,15 +85,15 @@ type CleanupSession func(ctx context.Context) error
 
 // ProfileListData represents the JSON structure of profile list metadata sent to Stork.
 type ProfileListData struct {
-	Eid                         string `json:"eid"`
-	ConfirmationCode            string `json:"confirmationCode"`
-	MaxConfirmationCodeAttempts int    `json:"maxConfirmationCodeAttempts"`
-	MaxDownloadAttempts         int    `json:"maxDownloadAttempts"`
-	ProfileStatus               string `json:"profileStatus"`
-	ProfileClass                string `json:"profileClass"`
-	ServiceProviderName         string `json:"serviceProviderName"`
-	GenerateSMDSEvent           bool   `json:"generateSmdsEvent"`
-	ProfilePolicyRules          []int  `json:"profilePolicyRules"`
+	Eid                         string   `json:"eid"`
+	ConfirmationCode            string   `json:"confirmationCode"`
+	MaxConfirmationCodeAttempts int      `json:"maxConfirmationCodeAttempts"`
+	MaxDownloadAttempts         int      `json:"maxDownloadAttempts"`
+	ProfileStatus               string   `json:"profileStatus"`
+	ProfileClass                string   `json:"profileClass"`
+	ServiceProviderName         string   `json:"serviceProviderName"`
+	GenerateSMDSEvent           bool     `json:"generateSmdsEvent"`
+	ProfilePolicyRules          []string `json:"profilePolicyRules"`
 }
 
 // RequestData represents the JSON structure of an eSIM profile request sent to Stork.
@@ -89,25 +102,57 @@ type RequestData struct {
 	Eid                string            `json:"eid"`
 }
 
+type requestOptions struct {
+	eid                         string
+	numProfiles                 int
+	confirmationCode            string
+	maxConfirmationCodeAttempts int
+	profileClass                string
+	policyRules                 []string
+}
+
 func generateStorkRequestData(eid string, numProfiles int, confirmationCode string, maxConfirmationCodeAttempts int) (string, error) {
+	return generateStorkRequestDataWithOptions(requestOptions{
+		eid:                         eid,
+		numProfiles:                 numProfiles,
+		confirmationCode:            confirmationCode,
+		maxConfirmationCodeAttempts: maxConfirmationCodeAttempts,
+		profileClass:                ProfileClassOperational,
+		policyRules:                 []string{},
+	})
+}
+
+func generateStorkRequestDataWithOptions(opts requestOptions) (string, error) {
+	if strings.TrimSpace(opts.profileClass) == "" {
+		return "", errors.New("profileClass must not be empty")
+	}
+	policyRules := opts.policyRules
+	if policyRules == nil {
+		policyRules = []string{}
+	}
+	for _, rule := range policyRules {
+		if strings.TrimSpace(rule) == "" {
+			return "", errors.New("policyRules must not contain empty entries")
+		}
+	}
 	profileListData := ProfileListData{
-		Eid:                         eid,
-		ConfirmationCode:            confirmationCode,
-		MaxConfirmationCodeAttempts: maxConfirmationCodeAttempts,
+		Eid:                         opts.eid,
+		ConfirmationCode:            opts.confirmationCode,
+		MaxConfirmationCodeAttempts: opts.maxConfirmationCodeAttempts,
 		MaxDownloadAttempts:         maxDownloadAttemptsValue,
 		ProfileStatus:               profileStatusValue,
-		ProfileClass:                profileClassValue,
+		ProfileClass:                opts.profileClass,
 		ServiceProviderName:         ServiceProviderNameValue,
 		GenerateSMDSEvent:           generateSMDSEventValue,
-		ProfilePolicyRules:          []int{},
+		ProfilePolicyRules:          policyRules,
 	}
 
 	storkRequestData := RequestData{
 		GtsTestProfileList: []ProfileListData{},
-		Eid:                eid,
+		Eid:                opts.eid,
 	}
 
-	for i := 0; i < numProfiles; i++ {
+	for i := 0; i < opts.numProfiles; i++ {
 		p := profileListData
 		storkRequestData.GtsTestProfileList = append(storkRequestData.GtsTestProfileList, p)
 	}
@@ -222,9 +267,8 @@ func tryCurlCommand(ctx context.Context, args []string) ([]byte, error) {
 	return output, nil
 }
 
-// FetchStorkProfile fetches a test eSIM profile that does not require a confirmation code from Stork.
-func FetchStorkProfile(ctx context.Context) (ActivationCode, CleanupSession, error) {
-	activationCodes, cleanupSession, err := FetchStorkProfilesForEid(ctx, "", 1)
+func fetchSingleStorkProfile(ctx context.Context, data string) (ActivationCode, CleanupSession, error) {
+	activationCodes, cleanupSession, err := performFetchStorkProfiles(ctx, data)
 	if err != nil {
 		return ActivationCode(""), cleanupSession, err
 	}
@@ -232,6 +276,15 @@ func FetchStorkProfile(ctx context.Context) (ActivationCode, CleanupSession, err
 		return ActivationCode(""), cleanupSession, errors.New("no activation code found")
 	}
 	return activationCodes[0], cleanupSession, nil
+}
+
+// FetchStorkProfile fetches a test eSIM profile that does not require a confirmation code from Stork.
+func FetchStorkProfile(ctx context.Context) (ActivationCode, CleanupSession, error) {
+	data, err := generateStorkRequestData("", 1, "", 1)
+	if err != nil {
+		return ActivationCode(""), nil, err
+	}
+	return fetchSingleStorkProfile(ctx, data)
 }
 
 // FetchStorkProfilesForEid fetches a test eSIM profile without a confirmation code for a specific eID.
@@ -249,13 +302,33 @@ func FetchStorkProfileWithCustomConfirmationCode(ctx context.Context, confirmati
 	if err != nil {
 		return ActivationCode(""), nil, err
 	}
+	return fetchSingleStorkProfile(ctx, data)
+}
 
-	activationCodes, cleanupSession, err := performFetchStorkProfiles(ctx, data)
+// FetchProfileWithPolicyRules fetches a test eSIM profile with the specified Profile Policy Rules from Stork.
+func FetchProfileWithPolicyRules(ctx context.Context, policyRules []string) (ActivationCode, CleanupSession, error) {
+	data, err := generateStorkRequestDataWithOptions(requestOptions{
+		numProfiles:                 1,
+		maxConfirmationCodeAttempts: 1,
+		profileClass:                ProfileClassOperational,
+		policyRules:                 policyRules,
+	})
 	if err != nil {
-		return ActivationCode(""), cleanupSession, err
+		return ActivationCode(""), nil, err
 	}
-	if len(activationCodes) == 0 {
-		return ActivationCode(""), cleanupSession, errors.New("no activation code found")
+	return fetchSingleStorkProfile(ctx, data)
+}
+
+// FetchProfileWithClass fetches a test eSIM profile with the specified ProfileClass from Stork.
+func FetchProfileWithClass(ctx context.Context, profileClass string) (ActivationCode, CleanupSession, error) {
+	data, err := generateStorkRequestDataWithOptions(requestOptions{
+		numProfiles:                 1,
+		maxConfirmationCodeAttempts: 1,
+		profileClass:                profileClass,
+		policyRules:                 []string{},
+	})
+	if err != nil {
+		return ActivationCode(""), nil, err
 	}
-	return activationCodes[0], cleanupSession, nil
+	return fetchSingleStorkProfile(ctx, data)
 }

@@ -37,6 +37,7 @@ const (
 	EuiccMethodRefreshSmdxProfiles              = "RefreshSmdxProfiles"
 	EuiccMethodRequestPendingProfiles           = "RequestPendingProfiles"
 	EuiccMethodResetMemory                      = "ResetMemory"
+	EuiccMethodSetTestMode                      = "SetTestMode"
 	EuiccMethodUseTestCerts                     = "UseTestCerts"
 	EuiccMethodUninstallProfile                 = "UninstallProfile"
 )
@@ -83,4 +84,12 @@ const (
 // Google SMDS Server address, passing an empty |root_smds| will use default lpa.ds.gsma.com.
 const (
 	RootSmdsAddress = "1$prod.smds.rsp.goog$"
+)
+
+// Hermes D-Bus error names.
+const (
+	ErrorMalformedResponse    = "org.chromium.Hermes.Error.MalformedResponse"
+	ErrorNeedConfirmationCode = "org.chromium.Hermes.Error.NeedConfirmationCode"
+	ErrorTestProfileInProd    = "org.chromium.Hermes.Error.TestProfileInProd"
+	ErrorUnsupported          = "org.chromium.Hermes.Error.Unsupported"
 )
