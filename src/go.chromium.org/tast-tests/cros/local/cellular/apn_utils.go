@@ -102,8 +102,11 @@ var (
 	}
 )
 
+// initializeCarrierAPNs returns the known APNs for each carrier.
+// Entries sharing the same APN name are automatically ordered so attach
+// (typeDefault, typeIA) entries precede default-only (typeDefault) entries.
 func initializeCarrierAPNs() map[Carrier][]KnownAPN {
-	return map[Carrier][]KnownAPN{
+	carrierAPNs := map[Carrier][]KnownAPN{
 		CarrierAmarisoft: []KnownAPN{
 			KnownAPN{Optional: false, APNInfo: map[string]interface{}{apn: "callbox-ipv4", ipType: ipv4, source: "ui"}, APNTypes: []string{typeDefault, typeIA}},
 			KnownAPN{Optional: false, APNInfo: map[string]interface{}{apn: "callbox-ipv4", ipType: ipv4, source: "ui"}, APNTypes: []string{typeDefault}},
@@ -159,9 +162,9 @@ func initializeCarrierAPNs() map[Carrier][]KnownAPN {
 		},
 		// Canada
 		CarrierRoger: []KnownAPN{
-			KnownAPN{Optional: true, APNInfo: map[string]interface{}{apn: "mobile.apn", ipType: ipv4v6, source: "ui"}, APNTypes: []string{typeDefault}},
 			KnownAPN{Optional: true, APNInfo: map[string]interface{}{apn: "ltemobile.apn", ipType: ipv4v6, source: "ui"}, APNTypes: []string{typeDefault, typeIA}},
 			KnownAPN{Optional: true, APNInfo: map[string]interface{}{apn: "ltemobile.apn", ipType: ipv4v6, source: "ui"}, APNTypes: []string{typeDefault}},
+			KnownAPN{Optional: true, APNInfo: map[string]interface{}{apn: "mobile.apn", ipType: ipv4v6, source: "ui"}, APNTypes: []string{typeDefault}},
 		},
 		CarrierTelus: []KnownAPN{
 			KnownAPN{Optional: true, APNInfo: map[string]interface{}{apn: "isp.telus.com", ipType: ipv4v6, source: "ui"}, APNTypes: []string{typeDefault}},
@@ -171,6 +174,10 @@ func initializeCarrierAPNs() map[Carrier][]KnownAPN {
 			KnownAPN{Optional: true, APNInfo: map[string]interface{}{apn: "internet", ipType: ipv4v6, source: "ui"}, APNTypes: []string{typeDefault}},
 		},
 	}
+	for carrier, apns := range carrierAPNs {
+		carrierAPNs[carrier] = orderAPNsAttachFirstPerName(apns)
+	}
+	return carrierAPNs
 }
 
 // IsAttachAPN returns true if the ApnTypes contains DevicePropertyCellularAPNInfoApnIA
@@ -181,6 +188,33 @@ func (knownAPN KnownAPN) IsAttachAPN() bool {
 		}
 	}
 	return false
+}
+
+// orderAPNsAttachFirstPerName ensures that for any APN name with multiple entries,
+// entries with IsAttachAPN() == true precede entries with IsAttachAPN() == false.
+func orderAPNsAttachFirstPerName(apns []KnownAPN) []KnownAPN {
+	ordered := make([]KnownAPN, len(apns))
+	copy(ordered, apns)
+	byName := make(map[string][]KnownAPN)
+	for _, entry := range ordered {
+		name, _ := entry.APNInfo[apn].(string)
+		if entry.IsAttachAPN() {
+			byName[name] = append(byName[name], entry)
+		}
+	}
+	for _, entry := range ordered {
+		name, _ := entry.APNInfo[apn].(string)
+		if !entry.IsAttachAPN() {
+			byName[name] = append(byName[name], entry)
+		}
+	}
+	idxByName := make(map[string]int, len(byName))
+	for i, entry := range ordered {
+		name, _ := entry.APNInfo[apn].(string)
+		ordered[i] = byName[name][idxByName[name]]
+		idxByName[name]++
+	}
+	return ordered
 }
 
 // GetKnownAPNsForOperator returns a modifiable list of known APNs for a carrier.
