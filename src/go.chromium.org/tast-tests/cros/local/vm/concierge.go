@@ -27,7 +27,6 @@ import (
 
 const (
 	conciergeJob = "vm_concierge" // name of the upstart job for concierge
-	ciceroneJob  = "vm_cicerone"  // name of the upstart job for cicerone
 
 	conciergeName      = "org.chromium.VmConcierge"
 	conciergePath      = dbus.ObjectPath("/org/chromium/VmConcierge")
@@ -82,12 +81,6 @@ func NewConcierge(ctx context.Context, user string) (*Concierge, error) {
 		return nil, err
 	}
 	cicerone := bus.Object(ciceroneName, ciceronePath)
-
-	// Concierge restarts Cicerone, too. So, wait for it here.
-	testing.ContextLogf(ctx, "Waiting for %v job to be ready", ciceroneJob)
-	if err = dbusutil.WaitForService(ctx, bus, ciceroneName); err != nil {
-		return nil, errors.Wrapf(err, "%v D-Bus service unavailable", ciceroneName)
-	}
 
 	return &Concierge{h, concierge, cicerone}, nil
 }
