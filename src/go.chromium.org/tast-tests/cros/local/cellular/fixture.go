@@ -19,6 +19,7 @@ import (
 	"go.chromium.org/tast-tests/cros/common/policy/fakedms"
 	"go.chromium.org/tast-tests/cros/common/shillconst"
 	"go.chromium.org/tast-tests/cros/common/testexec"
+	upstartcommon "go.chromium.org/tast-tests/cros/common/upstart"
 	"go.chromium.org/tast-tests/cros/local/arc"
 	"go.chromium.org/tast-tests/cros/local/chrome"
 	"go.chromium.org/tast-tests/cros/local/crash"
@@ -39,8 +40,10 @@ import (
 )
 
 const (
-	uiJobName    = "ui"
-	tearDownTime = 5 * time.Minute
+	uiJobName                       = "ui"
+	hermesEnableSGP22V25EnvVar      = "ENABLE_SGP22_V25"
+	hermesTestProfilesClearedMarker = "/mnt/stateful_partition/test_profiles_cleared"
+	tearDownTime                    = 5 * time.Minute
 	// EcResetOnResetRequestedFlagPath is set when we want the remote cellular
 	// fixture to ec reset the DUT on Reset(). All contents of /run get erased on reboot.
 	EcResetOnResetRequestedFlagPath = "/run/cellularEcResetOnResetRequestedFlagPath"
@@ -235,6 +238,20 @@ func init() {
 		TearDownTimeout: tearDownTime,
 		Parent:          "cellularRemoteRebootSupport",
 		Impl:            newCellularFixture().setUseTestESIM(true),
+		Vars:            []string{"autotest_host_info_labels"},
+	})
+	testing.AddFixture(&testing.Fixture{
+		Name:            "cellularTestESIMSgp22V25",
+		Desc:            "Cellular tests are safe to run with a Test SIM and Hermes SGP.22 v2.5 enabled",
+		Contacts:        []string{"chromeos-cellular-team@google.com", "ujjwalpande@google.com"},
+		BugComponent:    "b:167157", // ChromeOS > Platform > Connectivity > Cellular
+		SetUpTimeout:    6*time.Minute + tearDownTime,
+		ResetTimeout:    5 * time.Second,
+		PreTestTimeout:  4 * time.Minute,
+		PostTestTimeout: 3 * time.Minute,
+		TearDownTimeout: tearDownTime,
+		Parent:          "cellularRemoteRebootSupport",
+		Impl:            newCellularFixture().setUseTestESIM(true).setEnableHermesSGP22V25(true),
 		Vars:            []string{"autotest_host_info_labels"},
 	})
 	testing.AddFixture(&testing.Fixture{
@@ -497,6 +514,7 @@ type cellularFixture struct {
 	useFakeDMS                  bool
 	useRoaming                  bool
 	useTestESIM                 bool
+	enableHermesSGP22V25        bool
 	checkSIM                    bool
 	clearSIMLock                bool
 	hasArc                      bool
@@ -507,16 +525,17 @@ type cellularFixture struct {
 	systemUptimeBeforeTest      time.Duration
 	disableCellularInShill      bool
 	// Fixture variables
-	crashFilesTracker    []string
-	helper               *Helper
-	modemfwdStopped      bool
-	modemLoggingStarted  bool
-	sf                   *starfish.Starfish
-	cr                   *chrome.Chrome
-	netUnlock            func()
-	uiStopped            bool
-	fixtureFailure       bool
-	dutBrokenUntilReboot error
+	crashFilesTracker     []string
+	helper                *Helper
+	modemfwdStopped       bool
+	modemLoggingStarted   bool
+	hermesSGP22V25Enabled bool
+	sf                    *starfish.Starfish
+	cr                    *chrome.Chrome
+	netUnlock             func()
+	uiStopped             bool
+	fixtureFailure        bool
+	dutBrokenUntilReboot  error
 	// Per-test logging marker
 	logMarker       *logsaver.Marker
 	cleanupPolicies func(ctx context.Context) error
@@ -557,6 +576,10 @@ func (f *cellularFixture) setUseRoaming(value bool) *cellularFixture {
 }
 func (f *cellularFixture) setUseTestESIM(value bool) *cellularFixture {
 	f.useTestESIM = value
+	return f
+}
+func (f *cellularFixture) setEnableHermesSGP22V25(value bool) *cellularFixture {
+	f.enableHermesSGP22V25 = value
 	return f
 }
 func (f *cellularFixture) setStopUI(value bool) *cellularFixture {
@@ -844,6 +867,11 @@ func (f *cellularFixture) SetUp(ctx context.Context, s *testing.FixtState) inter
 				s.Logf("Could not confirm if Hermes is idle: %s", err)
 			}
 		}
+		if f.enableHermesSGP22V25 {
+			f.enableHermesSGP22V25OnSetUp(ctx, s)
+		}
+	} else if f.enableHermesSGP22V25 {
+		s.Fatalf("Cannot enable Hermes SGP.22 v2.5: upstart job %q does not exist", hermes.JobName)
 	}
 
 	if f.disableCellularInShill {
@@ -993,14 +1021,90 @@ func (f *cellularFixture) PreTest(ctx context.Context, s *testing.FixtTestState)
 	}
 }
 
-func getUpstartArgsForVerboseLogging(job string) []upstart.Arg {
+func (f *cellularFixture) getUpstartArgsForJob(job string, preserveTestArgs bool) []upstart.Arg {
 	switch job {
 	case shill.JobName:
 		return GetShillUpstartArgsForVerboseLogging()
 	case modemmanager.JobName:
 		return GetMMUpstartArgsForVerboseLogging()
+	case hermes.JobName:
+		if preserveTestArgs && f.hermesSGP22V25Enabled {
+			return []upstart.Arg{upstart.WithArg(hermesEnableSGP22V25EnvVar, "true")}
+		}
 	}
-	return []upstart.Arg{}
+	return nil
+}
+
+// enableHermesSGP22V25OnSetUp waits for any first-boot hermes.conf post-start
+// test-profile cleanup and its detached restart + refresh_profiles subshell to
+// finish, then restarts hermes with ENABLE_SGP22_V25=true and waits for the
+// target eUICC to come back online.
+func (f *cellularFixture) enableHermesSGP22V25OnSetUp(ctx context.Context, s *testing.FixtState) {
+	const postStartWindow = 15 * time.Second
+	fi, statErr := os.Stat(hermesTestProfilesClearedMarker)
+	_, _, origPID, pidErr := upstart.JobStatus(ctx, hermes.JobName)
+	needPIDPoll := false
+	needPostStartWindow := false
+	if statErr != nil {
+		s.Logf("Waiting for %s before restarting %q with SGP.22 v2.5 enabled", hermesTestProfilesClearedMarker, hermes.JobName)
+		if err := testing.Poll(ctx, func(ctx context.Context) error {
+			var err error
+			fi, err = os.Stat(hermesTestProfilesClearedMarker)
+			return err
+		}, &testing.PollOptions{
+			Timeout:  90 * time.Second,
+			Interval: time.Second,
+		}); err != nil {
+			s.Logf("Timed out waiting for %s (proceeding with restart): %s", hermesTestProfilesClearedMarker, err)
+		} else {
+			needPIDPoll = true
+			needPostStartWindow = true
+		}
+	} else if age := time.Since(fi.ModTime()); age >= 0 && age < postStartWindow {
+		s.Logf("%s was created %v ago; waiting for detached post-start subshell before enabling SGP.22 v2.5", hermesTestProfilesClearedMarker, age.Round(time.Millisecond))
+		needPIDPoll = age < 3*time.Second
+		needPostStartWindow = true
+	}
+	if needPostStartWindow {
+		if needPIDPoll && pidErr == nil && origPID != 0 {
+			if err := testing.Poll(ctx, func(ctx context.Context) error {
+				_, state, pid, err := upstart.JobStatus(ctx, hermes.JobName)
+				if err != nil {
+					return err
+				}
+				if state != upstartcommon.RunningState || pid == origPID {
+					return errors.Errorf("waiting for detached post-start hermes restart (state=%v, pid=%d)", state, pid)
+				}
+				return nil
+			}, &testing.PollOptions{
+				Timeout:  15 * time.Second,
+				Interval: 500 * time.Millisecond,
+			}); err != nil {
+				s.Logf("Did not observe detached post-start hermes restart (proceeding): %s", err)
+			}
+		}
+		if remaining := postStartWindow - time.Since(fi.ModTime()); remaining > 0 {
+			if remaining > postStartWindow {
+				remaining = postStartWindow
+			}
+			// GoBigSleepLint: Wait for hermes.conf's detached post-start subshell
+			// "(sleep 2; initctl restart hermes ...; sleep 5; modem esim refresh_profiles) &"
+			// to finish so it does not race with restarting hermes under SGP.22 v2.5.
+			if err := testing.Sleep(ctx, remaining); err != nil {
+				s.Fatalf("Interrupted while waiting for %q post-start window: %s", hermes.JobName, err)
+			}
+		}
+		if err := hermes.WaitForHermesIdle(ctx, 30*time.Second); err != nil {
+			s.Logf("Could not confirm if Hermes is idle after post-start restart: %s", err)
+		}
+	}
+	if err := upstart.RestartJob(ctx, hermes.JobName, upstart.WithArg(hermesEnableSGP22V25EnvVar, "true")); err != nil {
+		s.Fatalf("Failed to restart %q with SGP.22 v2.5 enabled: %s", hermes.JobName, err)
+	}
+	f.hermesSGP22V25Enabled = true
+	if _, _, err := hermes.WaitForEUICC(ctx, f.useTestESIM); err != nil {
+		s.Fatal("Failed to find EUICC after restarting hermes: ", err)
+	}
 }
 
 func (f *cellularFixture) restartJobsAndWaitOnFailure(ctx context.Context) {
@@ -1012,26 +1116,44 @@ func (f *cellularFixture) restartJobsAndWaitOnFailure(ctx context.Context) {
 		}
 		restartOnFailure = append(restartOnFailure, p)
 	}
-	f.restartJobs(ctx, restartOnFailure)
+	if !f.restartJobs(ctx, restartOnFailure, true) {
+		testing.ContextLog(ctx, "Failed to restart all jobs after test failure; marking fixture failed")
+		f.fixtureFailure = true
+	}
 }
 
-func (f *cellularFixture) restartJobs(ctx context.Context, restartOnFailure []string) {
+func (f *cellularFixture) restartJobs(ctx context.Context, restartOnFailure []string, preserveTestArgs bool) bool {
+	allStartedOK := true
 	// stop and start jobs instead of upstart.Restart to emulate a reboot.
 	for _, p := range restartOnFailure {
+		if !upstart.JobExists(ctx, p) {
+			continue
+		}
 		testing.ContextLogf(ctx, "Fixture detected a test failure, restarting %s", p)
 		if _, err := stopJob(ctx, p); err != nil {
 			testing.ContextLogf(ctx, "Failed to stop job: %q, %s", p, err)
 		}
 	}
 	for _, p := range restartOnFailure {
-		if err := upstart.StartJob(ctx, p, getUpstartArgsForVerboseLogging(p)...); err != nil {
+		if !upstart.JobExists(ctx, p) {
+			continue
+		}
+		if err := upstart.StartJob(ctx, p, f.getUpstartArgsForJob(p, preserveTestArgs)...); err != nil {
 			testing.ContextLogf(ctx, "Failed to restart job: %q, %s", p, err)
+			allStartedOK = false
+			continue
 		}
 		testing.ContextLogf(ctx, "Restarted job: %q", p)
 	}
 	if slices.Contains(restartOnFailure, modemmanager.JobName) {
 		if _, err := modemmanager.NewModem(ctx); err != nil {
 			testing.ContextLog(ctx, "Could not find MM dbus object after restarting ModemManager: ", err)
+		}
+	}
+	if f.hermesSGP22V25Enabled && slices.Contains(restartOnFailure, hermes.JobName) {
+		if _, _, err := hermes.WaitForEUICC(ctx, f.useTestESIM); err != nil {
+			testing.ContextLog(ctx, "Could not find EUICC after restarting hermes: ", err)
+			allStartedOK = false
 		}
 	}
 	if len(restartOnFailure) > 0 {
@@ -1050,6 +1172,7 @@ func (f *cellularFixture) restartJobs(ctx context.Context, restartOnFailure []st
 		}
 
 	}
+	return allStartedOK
 }
 
 func (f *cellularFixture) getCrashedDaemonName(ctx context.Context) (string, []string, error) {
@@ -1226,7 +1349,21 @@ func (f *cellularFixture) TearDown(ctx context.Context, s *testing.FixtState) {
 
 	if f.fixtureFailure {
 		testing.ContextLog(ctx, "Fixture failure detected. Restarting all daemons")
-		f.restartJobs(ctx, []string{hermes.JobName, modemmanager.JobName, shill.JobName})
+		if !f.restartJobs(ctx, []string{hermes.JobName, modemmanager.JobName, shill.JobName}, false) {
+			teardownFailure = true
+		}
+		f.hermesSGP22V25Enabled = false
+	} else if f.hermesSGP22V25Enabled {
+		waitCtx, cancel := context.WithTimeout(ctx, 60*time.Second)
+		defer cancel()
+		if err := upstart.RestartJob(waitCtx, hermes.JobName); err != nil {
+			testing.ContextLogf(ctx, "Failed to restart %q with default flags: %s", hermes.JobName, err)
+			teardownFailure = true
+		} else if _, _, err := hermes.WaitForEUICC(waitCtx, f.useTestESIM); err != nil {
+			testing.ContextLogf(ctx, "Failed to confirm %q readiness after restoring default flags: %s", hermes.JobName, err)
+			teardownFailure = true
+		}
+		f.hermesSGP22V25Enabled = false
 	}
 
 	{
