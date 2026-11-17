@@ -11,7 +11,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"hash"
 	"io"
 	"net"
 	"net/http"
@@ -162,21 +161,18 @@ func makeImagesJSON(metadataPath, rootfsPath string) ([]byte, error) {
 func makeImagesJSONItems(metadataPath, rootfsPath, product string) (map[string]*imagesJSONItem, error) {
 	productPath := "images/" + strings.ReplaceAll(product, ":", "/") + "/" + fakeVersionName + "/"
 
-	metadataSha, metadataSize, err := hashFile(sha256.New(), metadataPath)
+	// Compute the per-file and concatenated metadata+rootfs SHA-256 digests in
+	// a single pass so each image file is read from storage only once.
+	combinedSquashfsSha := sha256.New()
+
+	metadataSha := sha256.New()
+	metadataSize, err := copyFile(io.MultiWriter(metadataSha, combinedSquashfsSha), metadataPath)
 	if err != nil {
 		return nil, err
 	}
 
-	squashfsSha, squashfsSize, err := hashFile(sha256.New(), rootfsPath)
-	if err != nil {
-		return nil, err
-	}
-
-	combinedSquashfsSha, _, err := hashFile(sha256.New(), metadataPath)
-	if err != nil {
-		return nil, err
-	}
-	_, _, err = hashFile(combinedSquashfsSha, rootfsPath)
+	squashfsSha := sha256.New()
+	squashfsSize, err := copyFile(io.MultiWriter(squashfsSha, combinedSquashfsSha), rootfsPath)
 	if err != nil {
 		return nil, err
 	}
@@ -201,14 +197,13 @@ func makeImagesJSONItems(metadataPath, rootfsPath, product string) (map[string]*
 	return items, nil
 }
 
-func hashFile(h hash.Hash, file string) (hash.Hash, int64, error) {
-	f, err := os.Open(file)
+func copyFile(dst io.Writer, filePath string) (int64, error) {
+	f, err := os.Open(filePath)
 	if err != nil {
-		return h, 0, err
+		return 0, err
 	}
 	defer f.Close()
-	written, err := io.Copy(h, f)
-	return h, written, err
+	return io.Copy(dst, f)
 }
 
 // flushResponse is required at the end of writing, to behave correctly as a streaming server.
