@@ -89,10 +89,15 @@ func ShillSuspendResumePersistEnabled(ctx context.Context, s *testing.State) {
 	}
 }
 
+const sysDevicesPCIPrefix = "/sys/devices/pci"
+
 // disableModemHostWakeup temporarily disables system wakeup on sysfs ancestors
-// (e.g. PCI xHCI controller) of the modem's network interface during RTC-timed
-// suspend so spurious USB 3.0 link wakeups from modems such as Fibocom L850-GL
-// do not cause hcd_pci_suspend to abort s2idle with -EBUSY (-16).
+// of the modem's network interface up to and including its PCI xHCI host
+// controller during RTC-timed suspend, so spurious USB 3.0 link wakeups from
+// modems such as Fibocom L850-GL do not cause hcd_pci_suspend to abort s2idle
+// with -EBUSY (-16). Only devices under /sys/devices/pci* with a PCI xHCI
+// (xhci_hcd) ancestor are modified; non-PCI controllers (e.g. ARM platform
+// xHCI) and non-xHCI PCIe modems are left untouched.
 func disableModemHostWakeup(ctx context.Context, s *testing.State, dev *shill.Device) func() {
 	props, err := dev.GetProperties(ctx)
 	if err != nil {
@@ -108,15 +113,14 @@ func disableModemHostWakeup(ctx context.Context, s *testing.State, dev *shill.De
 		return func() {}
 	}
 
+	wakeupPaths := pciXHCIWakeupPaths(devPath, sysDevicesPCIPrefix)
+	if len(wakeupPaths) == 0 {
+		s.Logf("No enabled PCI xHCI wakeup paths to disable for %s", devPath)
+	}
 	var toRestore []string
-	for dir := devPath; strings.HasPrefix(dir, "/sys/devices/"); dir = filepath.Dir(dir) {
-		wakeupPath := filepath.Join(dir, "power", "wakeup")
-		data, err := os.ReadFile(wakeupPath)
-		if err != nil || strings.TrimSpace(string(data)) != "enabled" {
-			continue
-		}
+	for _, wakeupPath := range wakeupPaths {
 		if err := os.WriteFile(wakeupPath, []byte("disabled"), 0644); err != nil {
-			s.Logf("Failed to disable wakeup at %s: %v", wakeupPath, err)
+			s.Errorf("Failed to disable wakeup at %s: %v", wakeupPath, err)
 			continue
 		}
 		s.Logf("Temporarily disabled wakeup at %s", wakeupPath)
@@ -138,4 +142,57 @@ func disableModemHostWakeup(ctx context.Context, s *testing.State, dev *shill.De
 			}
 		}
 	}
+}
+
+// pciXHCIAncestor returns the sysfs path of the nearest PCI xHCI host
+// controller ancestor of devPath under pciPrefix (e.g., /sys/devices/pci), or
+// "" if devPath is not under a PCI xHCI controller.
+func pciXHCIAncestor(devPath, pciPrefix string) string {
+	devPath = filepath.Clean(devPath)
+	dir := devPath
+	for strings.HasPrefix(dir, pciPrefix) {
+		subsys, err := os.Readlink(filepath.Join(dir, "subsystem"))
+		if err == nil && filepath.Base(subsys) == "pci" {
+			driver, err := os.Readlink(filepath.Join(dir, "driver"))
+			if err == nil && filepath.Base(driver) == "xhci_hcd" {
+				return dir
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return ""
+}
+
+// pciXHCIWakeupPaths returns the sysfs power/wakeup paths currently set to
+// "enabled" on devPath and its ancestors up to and including its PCI xHCI host
+// controller under pciPrefix, or nil if devPath is not under a PCI xHCI
+// controller.
+func pciXHCIWakeupPaths(devPath, pciPrefix string) []string {
+	devPath = filepath.Clean(devPath)
+	xhciDir := pciXHCIAncestor(devPath, pciPrefix)
+	if xhciDir == "" {
+		return nil
+	}
+
+	var paths []string
+	dir := devPath
+	for {
+		wakeupPath := filepath.Join(dir, "power", "wakeup")
+		if data, err := os.ReadFile(wakeupPath); err == nil && strings.TrimSpace(string(data)) == "enabled" {
+			paths = append(paths, wakeupPath)
+		}
+		if dir == xhciDir {
+			break
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir || !strings.HasPrefix(parent, xhciDir) {
+			break
+		}
+		dir = parent
+	}
+	return paths
 }
