@@ -8,15 +8,12 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"go.chromium.org/tast-tests/cros/common/dma"
-	"go.chromium.org/tast-tests/cros/common/testexec"
 	"go.chromium.org/tast-tests/cros/common/ui"
 	"go.chromium.org/tast-tests/cros/local/arc"
 	"go.chromium.org/tast-tests/cros/local/chrome"
@@ -31,8 +28,6 @@ import (
 	"go.chromium.org/tast/core/testing"
 	"go.chromium.org/tast/core/testing/hwdep"
 	"go.chromium.org/tast/core/timing"
-
-	"go.chromium.org/tast/core/shutil"
 )
 
 // UnstableModels is list of models on which the Crostini tests are flaky.
@@ -770,107 +765,54 @@ func uninstallLinux(ctx context.Context, tconn *chrome.TestConn) error {
 	return nil
 }
 
-// reportDiskUsage logs a report of the current disk usage.
+// reportDiskUsage logs filesystem usage of the stateful and encrypted stateful
+// mounts via statfs so fixture setup stays O(1) on slow debug-kernel boards and
+// works on both LVM and loopback encrypted stateful layouts.
 func reportDiskUsage(ctx context.Context) error {
-	var (
-		statefulRoot       = "/mnt/stateful_partition"
-		encryptedRoot      = filepath.Join(statefulRoot, "encrypted")
-		chronosDir         = filepath.Join(encryptedRoot, "chronos")
-		varDir             = filepath.Join(encryptedRoot, "var")
-		encryptedBlockPath = filepath.Join(statefulRoot, "encrypted.block")
-		devImageDir        = filepath.Join(statefulRoot, "dev_image")
-		homeDir            = filepath.Join(statefulRoot, "home")
-	)
+	return reportDiskUsageForRoots(ctx, "/mnt/stateful_partition", "/mnt/stateful_partition/encrypted")
+}
 
-	testing.ContextLog(ctx, "Saving disk usage snapshot")
-
-	if err := func() error {
-		outDir, ok := testing.ContextOutDir(ctx)
-		if !ok {
-			return errors.New("outdir not available")
-		}
-		f, err := os.Create(filepath.Join(outDir, "du_stateful.txt"))
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		cmd := testexec.CommandContext(ctx, "sh", "-c", fmt.Sprintf("du -h -t 50M %s | sort -rh", shutil.Escape(statefulRoot)))
-		cmd.Stdout = f
-		if err := cmd.Run(testexec.DumpLogOnError); err != nil {
-			return errors.Wrapf(err, "du %q", statefulRoot)
-		}
-		return nil
-	}(); err != nil {
-		return err
-	}
-
-	testing.ContextLog(ctx, "Gathering disk usage data")
-
-	fsSize := func(root string) (free, used, total uint64, err error) {
-		var st unix.Statfs_t
-		if err := unix.Statfs(root, &st); err != nil {
-			return 0, 0, 0, err
-		}
-		bsz := uint64(st.Bsize)
-		return st.Bfree * bsz, (st.Blocks - st.Bfree) * bsz, st.Blocks * bsz, nil
-	}
-
-	statefulFree, statefulUsed, statefulTotal, err := fsSize(statefulRoot)
+func reportDiskUsageForRoots(ctx context.Context, statefulRoot, encryptedRoot string) error {
+	lines, err := formatDiskUsageLines(statefulRoot, encryptedRoot)
 	if err != nil {
 		return err
 	}
-	encryptedFree, encryptedUsed, encryptedTotal, err := fsSize(encryptedRoot)
-	if err != nil {
-		return err
+	for _, line := range lines {
+		testing.ContextLog(ctx, line)
 	}
-
-	treeSize := func(dir string) (uint64, error) {
-		out, err := testexec.CommandContext(ctx, "du", "--block-size=1", "--summarize", "--one-file-system", dir).Output(testexec.DumpLogOnError)
-		if err != nil {
-			return 0, errors.Wrapf(err, "du %q", dir)
-		}
-		ts := strings.SplitN(string(out), "\t", 2)
-		if len(ts) != 2 {
-			return 0, errors.Errorf("du %q: uncognized output %q", dir, string(out))
-		}
-		return strconv.ParseUint(ts[0], 10, 64)
-	}
-
-	chronosSize, err := treeSize(chronosDir)
-	if err != nil {
-		return err
-	}
-	varSize, err := treeSize(varDir)
-	if err != nil {
-		return err
-	}
-	encryptedBlockSize, err := treeSize(encryptedBlockPath)
-	if err != nil {
-		return err
-	}
-	devImageSize, err := treeSize(devImageDir)
-	if err != nil {
-		return err
-	}
-	homeSize, err := treeSize(homeDir)
-	if err != nil {
-		return err
-	}
-
-	mb := func(bytes uint64) string {
-		return fmt.Sprintf("%5.1f GB", float32(bytes)/1024/1024/1024)
-	}
-
-	testing.ContextLog(ctx, "Disk usage report:")
-	testing.ContextLogf(ctx, "  stateful:      %s / %s (%s free)", mb(statefulUsed), mb(statefulTotal), mb(statefulFree))
-	testing.ContextLogf(ctx, "    encrypted:   %s / %s (%s free)", mb(encryptedBlockSize), mb(encryptedTotal), mb(encryptedFree))
-	testing.ContextLogf(ctx, "      chronos:   %s", mb(chronosSize))
-	testing.ContextLogf(ctx, "      var:       %s", mb(varSize))
-	testing.ContextLogf(ctx, "      misc:      %s", mb(encryptedUsed-(chronosSize+varSize)))
-	testing.ContextLogf(ctx, "      allocated: %s", mb(encryptedBlockSize-encryptedUsed))
-	testing.ContextLogf(ctx, "    unencrypted: %s", mb(statefulUsed-encryptedBlockSize))
-	testing.ContextLogf(ctx, "      dev_image: %s", mb(devImageSize))
-	testing.ContextLogf(ctx, "      home:      %s", mb(homeSize))
-	testing.ContextLogf(ctx, "      misc:      %s", mb(statefulUsed-encryptedBlockSize-(devImageSize+homeSize)))
 	return nil
+}
+
+func formatDiskUsageLines(statefulRoot, encryptedRoot string) ([]string, error) {
+	var statefulSt, encryptedSt unix.Statfs_t
+	if err := unix.Statfs(statefulRoot, &statefulSt); err != nil {
+		return nil, errors.Wrapf(err, "statfs %q", statefulRoot)
+	}
+	if err := unix.Statfs(encryptedRoot, &encryptedSt); err != nil {
+		return nil, errors.Wrapf(err, "statfs %q", encryptedRoot)
+	}
+	return formatStatfsUsageLines(statefulSt, encryptedSt), nil
+}
+
+func formatStatfsUsageLines(stateful, encrypted unix.Statfs_t) []string {
+	usageBytes := func(st unix.Statfs_t) (free, used, total uint64) {
+		bsz := uint64(st.Bsize)
+		var usedBlocks uint64
+		// Clamp to 0 if a synthetic or FUSE filesystem reports Bfree > Blocks.
+		if st.Blocks > st.Bfree {
+			usedBlocks = st.Blocks - st.Bfree
+		}
+		return st.Bfree * bsz, usedBlocks * bsz, st.Blocks * bsz
+	}
+	gb := func(bytes uint64) string {
+		return fmt.Sprintf("%5.1f GB", float64(bytes)/(1024*1024*1024))
+	}
+
+	statefulFree, statefulUsed, statefulTotal := usageBytes(stateful)
+	encryptedFree, encryptedUsed, encryptedTotal := usageBytes(encrypted)
+	return []string{
+		"Disk usage report:",
+		fmt.Sprintf("  stateful:  %s / %s (%s free)", gb(statefulUsed), gb(statefulTotal), gb(statefulFree)),
+		fmt.Sprintf("  encrypted: %s / %s (%s free)", gb(encryptedUsed), gb(encryptedTotal), gb(encryptedFree)),
+	}
 }
