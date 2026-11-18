@@ -33,6 +33,15 @@ const GaiaPasswordFieldFinder = "input[type=password]"
 // at the retry page and should be retried.
 var errLoginRetry = errors.New("login needs retry")
 
+// errGaiaUnknownError is used to indicate the GAIA login procedure is currently
+// at the GAIA unknown page and should be reloaded.
+var errGaiaUnknownError = errors.New("GAIA login window needs reload")
+
+// gaiaUnknownErrorExpr evaluates to true in the GAIA webview when it navigates
+// to /unknownerror or renders the "Something went wrong" error message.
+const gaiaUnknownErrorExpr = `window.location.href.includes('/unknownerror') || ` +
+	`(document.body?.innerText?.includes('Sorry, something went wrong there. Try again.') ?? false)`
+
 // Prefix of the prod GAIA sign in URL.
 const prodGAIASignInURLPrefix = "https://accounts.google.com/"
 
@@ -256,70 +265,112 @@ func performGAIALogin(ctx context.Context, cfg *config.Config, sess *driver.Sess
 		}
 	}
 
-	// Waits for Gaia screen to be visible and ready.
-	testing.ContextLog(ctx, "Waiting for GAIA signin screen")
-	if err := waitForGaiaSigninScreen(ctx, oobeConn, pollOpts.Timeout); err != nil {
-		return errors.Wrap(err, "failed to wait for Gaia signin screen ready")
+	waitAndConnectToGaia := func(ctx context.Context) (*driver.Conn, error) {
+		// Waits for Gaia screen to be visible and ready.
+		testing.ContextLog(ctx, "Waiting for GAIA signin screen")
+		if err := waitForGaiaSigninScreen(ctx, oobeConn, pollOpts.Timeout); err != nil {
+			return nil, errors.Wrap(err, "failed to wait for Gaia signin screen ready")
+		}
+
+		newConn, err := connectToSingleGAIAWebview(ctx, sess, MatchSignInGAIAWebView(ctx, sess), pollOpts.Timeout)
+		if err != nil {
+			return nil, errors.Wrap(sess.Watcher().ReplaceErr(err), "failed to connect to GAIA webview")
+		}
+
+		return newConn, nil
 	}
 
-	gaiaConn, err := connectToSingleGAIAWebview(ctx, sess, MatchSignInGAIAWebView(ctx, sess), pollOpts.Timeout)
+	gaiaConn, err := waitAndConnectToGaia(ctx)
 	if err != nil {
-		return errors.Wrap(sess.Watcher().ReplaceErr(err), "failed to connect to GAIA webview")
+		return err
 	}
-	defer gaiaConn.Close()
+	defer func() {
+		if gaiaConn != nil {
+			gaiaConn.Close()
+		}
+	}()
+
+	reloadGaia := func(ctx context.Context) error {
+		if gaiaConn != nil {
+			gaiaConn.Close()
+			gaiaConn = nil
+		}
+
+		// doReload() reloads the authenticator.
+		// Refer to https://source.chromium.org/chromium/chromium/src/+/main:chrome/browser/resources/chromeos/login/screens/common/gaia_signin.ts;l=802
+		if err := oobeConn.Eval(ctx, "document.querySelector('#gaia-signin').doReload()", nil); err != nil {
+			return errors.Wrap(err, "failed to reload Gaia authenticator")
+		}
+
+		var err error
+		gaiaConn, err = waitAndConnectToGaia(ctx)
+		return err
+	}
 
 	testing.ContextLog(ctx, "Performing GAIA login")
 	creds := cfg.Creds()
 
 	var authType config.AuthType
+	var lastErr error
+	const retryCount = 3
+	attempts := 0
 	if err := testing.Poll(ctx, func(ctx context.Context) error {
+		attempts++
+		if attempts > retryCount {
+			return testing.PollBreak(errors.Wrapf(lastErr, "GAIA login failed after %d attempts", retryCount))
+		}
+
 		if cfg.ReauthMode() {
 			testing.ContextLog(ctx, "Skip filling in the username due to ReauthMode flag")
 		} else {
 			// Fill in username.
-			if err := insertGAIAField(ctx, gaiaConn, "#identifierId", creds.User); err != nil {
-				return testing.PollBreak(errors.Wrap(err, "failed to fill username field"))
+			if lastErr = insertGAIAField(ctx, gaiaConn, "#identifierId", creds.User); lastErr != nil {
+				return testing.PollBreak(errors.Wrap(lastErr, "failed to fill username field"))
 			}
 		}
-		if err := oobeConn.Call(ctx, nil, "Oobe.clickGaiaPrimaryButtonForTesting"); err != nil {
-			return testing.PollBreak(errors.Wrap(err, "failed to click on the primary action button"))
+		if lastErr = oobeConn.Call(ctx, nil, "Oobe.clickGaiaPrimaryButtonForTesting"); lastErr != nil {
+			return testing.PollBreak(errors.Wrap(lastErr, "failed to click on the primary action button"))
 		}
 
 		// Check if the username screen is gone and retry the login if it isn't.
-		if err := gaiaConn.WaitForExprWithTimeout(ctx,
+		if lastErr = gaiaConn.WaitForExprWithTimeout(ctx,
 			`document.querySelector('[aria-label="Email or phone"]')===null`,
-			60*time.Second); err != nil {
-			// Use a shortened context because clearGAIAField may hang and
-			// should not consume the entire test timeout.
-			sctx, cancel := ctxutil.Shorten(ctx, 15*time.Second)
-			defer cancel()
-			if err := clearGAIAField(sctx, gaiaConn, "#identifierId"); err != nil {
-				testing.ContextLog(ctx, "Failed to clear username field: ", err)
+			time.Minute,
+		); lastErr != nil {
+			if ctx.Err() == nil {
+				testing.ContextLog(ctx, "Failed to wait for username screen to go away, reloading GAIA: ", lastErr)
+				if reloadErr := reloadGaia(ctx); reloadErr != nil && ctx.Err() == nil {
+					return testing.PollBreak(errors.Wrap(reloadErr, "failed to reload Gaia signin"))
+				}
 			}
-			testing.ContextLog(ctx, "Failed to wait for username screen to go away attempt")
-			return errors.Wrap(err, "failed to wait for username screen to go away")
+			return errors.Wrap(lastErr, "failed to wait for username screen to go away")
 		}
 
 		if cfg.LoginMode() == config.SAMLLogin {
-			if err := gaiaConn.WaitForExpr(ctx, "document.querySelector('title').innerHTML != 'Sign in - Google Accounts'"); err != nil {
-				return errors.Wrap(err, "failed to wait for SAML page to be loaded")
+			if lastErr = gaiaConn.WaitForExpr(ctx, "document.querySelector('title').innerHTML != 'Sign in - Google Accounts'"); lastErr != nil {
+				return errors.Wrap(lastErr, "failed to wait for SAML page to be loaded")
 			}
 			return nil
 		}
 
-		authType, err = getAuthType(ctx, gaiaConn)
-		if err == nil {
+		if authType, lastErr = getAuthType(ctx, gaiaConn); lastErr == nil {
 			return nil
+		} else if errors.Is(lastErr, errLoginRetry) {
+			testing.ContextLog(ctx, "Try to sign in again")
+			// Click "Try again" button to go to sign-in screen.
+			if lastErr := oobeConn.Call(ctx, nil, "Oobe.clickGaiaPrimaryButtonForTesting"); lastErr != nil {
+				return testing.PollBreak(errors.Wrap(lastErr, "failed to click the primary action button to go to sign-in page when retrying login"))
+			}
+		} else if errors.Is(lastErr, errGaiaUnknownError) {
+			if reloadErr := reloadGaia(ctx); reloadErr != nil {
+				return testing.PollBreak(errors.Wrap(reloadErr, "failed to reload Gaia signin page"))
+			}
+		} else {
+			return testing.PollBreak(errors.Wrap(lastErr, "could not determine the authentication type for this account"))
 		}
-		if err != errLoginRetry {
-			return testing.PollBreak(errors.Wrap(err, "could not determine the authentication type for this account"))
-		}
-		testing.ContextLog(ctx, "Try to sign in again")
-		// Click "Try again" button to go to sign-in screen.
-		if err := oobeConn.Call(ctx, nil, "Oobe.clickGaiaPrimaryButtonForTesting"); err != nil {
-			return testing.PollBreak(errors.Wrap(err, "failed to click the primary action button to go to sign-in page when retrying login"))
-		}
-		return errors.New("couldn't sign the user in and login retry is needed")
+
+		lastErr = errors.Wrap(lastErr, "failed to complete the sign-in process")
+		return lastErr
 	}, pollOpts); err != nil {
 		return err
 	}
@@ -390,9 +441,12 @@ func performGAIALogin(ctx context.Context, cfg *config.Config, sess *driver.Sess
 
 // getAuthType determines the authentication type by checking whether the current page
 // is expecting a password or contact email input.
-// If the current page is at the login retry screen, it returns errLoginRetry error.
+// If the current page is at the login retry screen or unknownerror screen, it returns errLoginRetry or errUnknown error.
 func getAuthType(ctx context.Context, gaiaConn *driver.Conn) (config.AuthType, error) {
-	const retry = "retry"
+	const (
+		retry   = "retry"
+		unknown = "unknown"
+	)
 
 	const query = `
 	(function() {
@@ -401,6 +455,9 @@ func getAuthType(ctx context.Context, gaiaConn *driver.Conn) (config.AuthType, e
 		}
 		if (document.getElementsByName('email').length > 0) {
 			return 'contact';
+		}
+		if (` + gaiaUnknownErrorExpr + `) {
+			return 'unknown';
 		}
 		if (document.querySelector('div[data-primary-action-label="Try again"]')) {
 			return 'retry';
@@ -413,7 +470,7 @@ func getAuthType(ctx context.Context, gaiaConn *driver.Conn) (config.AuthType, e
 		if err := gaiaConn.Eval(ctx, query, &t); err != nil {
 			return err
 		}
-		if t == config.PasswordAuth || t == config.ContactAuth || t == retry {
+		if t == config.PasswordAuth || t == config.ContactAuth || t == retry || t == unknown {
 			return nil
 		}
 		return errors.New("failed to locate password or contact input field")
@@ -424,6 +481,10 @@ func getAuthType(ctx context.Context, gaiaConn *driver.Conn) (config.AuthType, e
 	if t == retry {
 		return config.UnknownAuth, errLoginRetry
 	}
+	if t == unknown {
+		return config.UnknownAuth, errGaiaUnknownError
+	}
+
 	return t, nil
 }
 
@@ -474,24 +535,6 @@ func insertGAIAField(ctx context.Context, gaiaConn *driver.Conn, selector, value
 	}
 
 	return errors.Errorf("failed to fill %q after %d attempts", selector, retryCount)
-}
-
-// clearGAIAField clears a field of the GAIA login form.
-func clearGAIAField(ctx context.Context, conn *driver.Conn, selector string) error {
-	// Ensure that the input exists.
-	if err := conn.WaitForExpr(ctx, fmt.Sprintf(
-		"document.querySelector(%q)", selector)); err != nil {
-		return errors.Wrapf(err, "failed to wait for %q element", selector)
-	}
-
-	// Clear the field.
-	if err := conn.Call(ctx, nil, `(selector) => {
-	  const field = document.querySelector(selector);
-	  field.value = "";
-	}`, selector); err != nil {
-		return errors.Wrapf(err, "failed to clear %q element", selector)
-	}
-	return nil
 }
 
 // performUnicornParentLogin Logs in a parent account and accepts Unicorn permissions.
