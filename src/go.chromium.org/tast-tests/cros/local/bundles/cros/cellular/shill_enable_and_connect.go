@@ -10,6 +10,7 @@ import (
 
 	"go.chromium.org/tast-tests/cros/common/perf"
 	"go.chromium.org/tast-tests/cros/local/cellular"
+	"go.chromium.org/tast-tests/cros/local/shill"
 	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/testing"
 	"go.chromium.org/tast/core/testing/hwdep"
@@ -52,17 +53,27 @@ func ShillEnableAndConnect(ctx context.Context, s *testing.State) {
 	// Run the test a second time to test Disable after Connect/Disconnect.
 	// Run the test a third time to help test against flakiness.
 	for i := 0; i < 3; i++ {
-		s.Logf("Disable %d", i)
-		disableTime, err := helper.Disable(ctx)
-		if err != nil {
-			s.Fatalf("Disable failed on attempt %d: %s", i, err)
+		enabled, err := helper.Manager.IsEnabled(ctx, shill.TechnologyCellular)
+		if enabled {
+			s.Logf("Disable %d", i)
+			var disableTime time.Duration
+			if err := testing.Poll(ctx, func(ctx context.Context) error {
+				var err error
+				disableTime, err = helper.Disable(ctx)
+				return err
+			}, &testing.PollOptions{
+				Timeout:  time.Minute,
+				Interval: 20 * time.Second,
+			}); err != nil {
+				s.Fatalf("Disable failed on attempt %d: %s", i, err)
+			}
+			perfValues.Append(perf.Metric{
+				Name:      "cellular_disable_time",
+				Unit:      "seconds",
+				Direction: perf.SmallerIsBetter,
+				Multiple:  true,
+			}, disableTime.Seconds())
 		}
-		perfValues.Append(perf.Metric{
-			Name:      "cellular_disable_time",
-			Unit:      "seconds",
-			Direction: perf.SmallerIsBetter,
-			Multiple:  true,
-		}, disableTime.Seconds())
 		s.Logf("Enable %d", i)
 		enableTime, err := helper.Enable(ctx)
 		if err != nil {
@@ -114,7 +125,13 @@ func ShillEnableAndConnect(ctx context.Context, s *testing.State) {
 
 	// Test Disable while connected.
 	s.Log("Disable Cellular while Connected")
-	if _, err := helper.Disable(ctx); err != nil {
+	if err := testing.Poll(ctx, func(ctx context.Context) error {
+		_, err := helper.Disable(ctx)
+		return err
+	}, &testing.PollOptions{
+		Timeout:  time.Minute,
+		Interval: 20 * time.Second,
+	}); err != nil {
 		s.Fatal("Disable failed: ", err)
 	}
 

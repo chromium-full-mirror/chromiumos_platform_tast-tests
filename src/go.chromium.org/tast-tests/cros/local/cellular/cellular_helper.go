@@ -390,7 +390,9 @@ func (h *Helper) Disable(ctx context.Context) (time.Duration, error) {
 	defer st.End()
 
 	start := time.Now()
-	h.Manager.DisableTechnology(ctx, shill.TechnologyCellular)
+	if err := h.Manager.DisableTechnology(ctx, shill.TechnologyCellular); err != nil {
+		return 0, errors.Wrap(err, "failed to disable Cellular technology")
+	}
 
 	if err := h.WaitForEnabledState(ctx, false); err != nil {
 		return 0, err
