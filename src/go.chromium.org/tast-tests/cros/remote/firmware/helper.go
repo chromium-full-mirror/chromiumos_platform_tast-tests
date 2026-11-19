@@ -184,14 +184,17 @@ const ECCrashBaseDir = "/var/spool/crash/"
 // For tests that do not use a certain Helper aspect (e.g. RPC or Servo), it is OK to pass null-values (nil or "").
 func NewHelper(d *dut.DUT, rpcHint *testing.RPCHint, cfgFilepath, servoHostPort, dutHostname, powerunitHostname, powerunitOutlet, hydraHostname string) *Helper {
 	var reporter *reporters.Reporter
+	var keyFile, keyDir string
 	if d != nil {
 		reporter = reporters.New(d)
+		keyFile = d.KeyFile()
+		keyDir = d.KeyDir()
 	}
 	return &Helper{
 		cfgFilepath:       cfgFilepath,
 		DUT:               d,
-		keyFile:           d.KeyFile(),
-		keyDir:            d.KeyDir(),
+		keyFile:           keyFile,
+		keyDir:            keyDir,
 		Reporter:          reporter,
 		rpcHint:           rpcHint,
 		servoHostPort:     servoHostPort,
@@ -2864,6 +2867,7 @@ func (h *Helper) SaveECCrash(ctx context.Context, crashName string, listOfCrashF
 	crashSaveDir := filepath.Join(s.OutDir(), crashName)
 	if err := os.MkdirAll(crashSaveDir, os.ModePerm); err != nil {
 		s.Fatal(logECCrash("found crashes but failed to create dir to save crash logs", s, err))
+		return
 	}
 	for _, f := range listOfCrashFiles {
 		saveFilePath := filepath.Join(crashSaveDir, strings.TrimPrefix(f, ECCrashBaseDir))
