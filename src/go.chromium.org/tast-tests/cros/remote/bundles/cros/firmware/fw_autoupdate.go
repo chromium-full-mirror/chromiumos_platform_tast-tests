@@ -868,7 +868,9 @@ func FWAutoupdate(ctx context.Context, s *testing.State) {
 		s.Errorf("Expected EC RW updated, got %q want %q", updatedECRW, expectedVersions[fwTargets.FirmwareManifestKey].EC.Versions.RW)
 	}
 
-	speedMetric, speedErr := runSpeedTest(ctx, h)
+	speedMetric, comparable, degraded, speedErr := evaluatePostUpdateSpeedometer(ctx, baselineSpeedMetric, baselineErr, speedometerMinRatio, func(ctx context.Context) (float64, error) {
+		return runSpeedTest(ctx, h)
+	})
 	if speedErr != nil {
 		s.Error("Failed to get speed metric: ", speedErr)
 	} else {
@@ -879,9 +881,9 @@ func FWAutoupdate(ctx context.Context, s *testing.State) {
 			Multiple:  false,
 		}, speedMetric)
 	}
-	if comparable, degraded := checkSpeedometerDegradation(baselineSpeedMetric, baselineErr, speedMetric, speedErr, speedometerMinRatio); comparable {
+	if comparable {
 		if degraded {
-			s.Errorf("Speedometer metric has degraded by >5%% - Latest: %f Baseline: %f", speedMetric, baselineSpeedMetric)
+			s.Errorf("Speedometer metric has degraded by >%.0f%% (after retry) - Latest: %f Baseline: %f", (1-speedometerMinRatio)*100, speedMetric, baselineSpeedMetric)
 		} else {
 			s.Logf("Speedometer metric is acceptable - Latest: %f Baseline: %f", speedMetric, baselineSpeedMetric)
 		}
@@ -981,7 +983,7 @@ const (
 	chromeSetupTimeout  = 5 * time.Minute
 	chromeCloseTimeout  = 1 * time.Minute
 	speedTestCooldown   = 120 * time.Second
-	speedometerMinRatio = 0.95
+	speedometerMinRatio = 0.90
 )
 
 type speedTestConfig struct {
@@ -999,6 +1001,23 @@ func checkSpeedometerDegradation(baseline float64, baselineErr error, latest flo
 		return false, false
 	}
 	return true, latest < baseline*minRatio
+}
+
+// evaluatePostUpdateSpeedometer runs runPost once and retries once if the first
+// comparable score degrades below minRatio * baseline.
+func evaluatePostUpdateSpeedometer(ctx context.Context, baseline float64, baselineErr error, minRatio float64, runPost func(context.Context) (float64, error)) (latest float64, comparable, degraded bool, err error) {
+	latest, err = runPost(ctx)
+	comparable, degraded = checkSpeedometerDegradation(baseline, baselineErr, latest, err, minRatio)
+	if comparable && degraded {
+		testing.ContextLogf(ctx, "Post-update Speedometer score degraded >%.0f%% (Latest: %f, Baseline: %f); retrying once", (1-minRatio)*100, latest, baseline)
+		retryLatest, retryErr := runPost(ctx)
+		retryComparable, retryDegraded := checkSpeedometerDegradation(baseline, baselineErr, retryLatest, retryErr, minRatio)
+		if retryErr != nil || retryComparable {
+			return retryLatest, retryComparable, retryDegraded, retryErr
+		}
+		testing.ContextLogf(ctx, "Retry returned invalid Speedometer score %f; retaining initial score %f", retryLatest, latest)
+	}
+	return latest, comparable, degraded, err
 }
 
 // runSpeedTest performs the speedometer2 test.

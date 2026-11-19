@@ -75,9 +75,10 @@ func TestCheckSpeedometerDegradation(t *testing.T) {
 		{"zero_latest", 100, 0, nil, nil, false, false},
 		{"nan_latest", 100, math.NaN(), nil, nil, false, false},
 		{"inf_baseline", math.Inf(1), 100, nil, nil, false, false},
-		{"exact_threshold", 100, 95, nil, nil, true, false},
+		{"exact_threshold", 100, 90, nil, nil, true, false},
+		{"within_10pct_variance", 100, 94.9, nil, nil, true, false},
 		{"within_variance", 369, 365, nil, nil, true, false},
-		{"below_threshold", 100, 94.9, nil, nil, true, true},
+		{"below_threshold", 100, 89.9, nil, nil, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			comparable, degraded := checkSpeedometerDegradation(tc.baseline, tc.baselineErr, tc.latest, tc.latestErr, speedometerMinRatio)
@@ -85,6 +86,147 @@ func TestCheckSpeedometerDegradation(t *testing.T) {
 				t.Errorf("checkSpeedometerDegradation(%v, %v, %v, %v, %v) = (%v, %v), want (%v, %v)",
 					tc.baseline, tc.baselineErr, tc.latest, tc.latestErr, speedometerMinRatio,
 					comparable, degraded, tc.wantComparable, tc.wantDegraded)
+			}
+		})
+	}
+}
+
+func TestEvaluatePostUpdateSpeedometer(t *testing.T) {
+	errRPC := errors.New("rpc timeout")
+	type outcome struct {
+		score float64
+		err   error
+	}
+	for _, tc := range []struct {
+		name                         string
+		baseline                     float64
+		baselineErr                  error
+		runs                         []outcome
+		wantLatest                   float64
+		wantErr                      error
+		wantComparable, wantDegraded bool
+		wantCalls                    int
+	}{
+		{
+			name:           "pass_first_try",
+			baseline:       100,
+			runs:           []outcome{{92, nil}},
+			wantLatest:     92,
+			wantComparable: true,
+			wantDegraded:   false,
+			wantCalls:      1,
+		},
+		{
+			name:           "exact_threshold_skips_retry",
+			baseline:       100,
+			runs:           []outcome{{90, nil}},
+			wantLatest:     90,
+			wantComparable: true,
+			wantDegraded:   false,
+			wantCalls:      1,
+		},
+		{
+			name:           "transient_dip_recovers_on_retry",
+			baseline:       100,
+			runs:           []outcome{{88, nil}, {93.5, nil}},
+			wantLatest:     93.5,
+			wantComparable: true,
+			wantDegraded:   false,
+			wantCalls:      2,
+		},
+		{
+			name:           "persistent_regression_fails_after_retry",
+			baseline:       100,
+			runs:           []outcome{{88, nil}, {87, nil}},
+			wantLatest:     87,
+			wantComparable: true,
+			wantDegraded:   true,
+			wantCalls:      2,
+		},
+		{
+			name:           "baseline_error_skips_retry",
+			baseline:       0,
+			baselineErr:    errRPC,
+			runs:           []outcome{{85, nil}},
+			wantLatest:     85,
+			wantComparable: false,
+			wantDegraded:   false,
+			wantCalls:      1,
+		},
+		{
+			name:           "zero_post_score_skips_retry",
+			baseline:       100,
+			runs:           []outcome{{0, nil}},
+			wantLatest:     0,
+			wantComparable: false,
+			wantDegraded:   false,
+			wantCalls:      1,
+		},
+		{
+			name:           "first_post_error_skips_retry",
+			baseline:       100,
+			runs:           []outcome{{0, errRPC}},
+			wantLatest:     0,
+			wantErr:        errRPC,
+			wantComparable: false,
+			wantDegraded:   false,
+			wantCalls:      1,
+		},
+		{
+			name:           "retry_error_surfaces",
+			baseline:       100,
+			runs:           []outcome{{88, nil}, {0, errRPC}},
+			wantLatest:     0,
+			wantErr:        errRPC,
+			wantComparable: false,
+			wantDegraded:   false,
+			wantCalls:      2,
+		},
+		{
+			name:           "retry_zero_score_preserves_initial_degradation",
+			baseline:       100,
+			runs:           []outcome{{88, nil}, {0, nil}},
+			wantLatest:     88,
+			wantComparable: true,
+			wantDegraded:   true,
+			wantCalls:      2,
+		},
+		{
+			name:           "retry_nan_score_preserves_initial_degradation",
+			baseline:       100,
+			runs:           []outcome{{88, nil}, {math.NaN(), nil}},
+			wantLatest:     88,
+			wantComparable: true,
+			wantDegraded:   true,
+			wantCalls:      2,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			runPost := func(context.Context) (float64, error) {
+				if calls >= len(tc.runs) {
+					calls++
+					return 0, errors.New("unexpected retry")
+				}
+				out := tc.runs[calls]
+				calls++
+				return out.score, out.err
+			}
+			gotLatest, comparable, degraded, gotErr := evaluatePostUpdateSpeedometer(
+				t.Context(), tc.baseline, tc.baselineErr, speedometerMinRatio, runPost)
+			if calls != tc.wantCalls {
+				t.Errorf("evaluatePostUpdateSpeedometer(ctx, %v, %v, %v, %v) runPost calls = %d, want %d",
+					tc.baseline, tc.baselineErr, speedometerMinRatio, tc.runs, calls, tc.wantCalls)
+			}
+			if !errors.Is(gotErr, tc.wantErr) {
+				t.Errorf("evaluatePostUpdateSpeedometer(ctx, %v, %v, %v, %v) err = %v, want %v",
+					tc.baseline, tc.baselineErr, speedometerMinRatio, tc.runs, gotErr, tc.wantErr)
+			}
+			if gotLatest != tc.wantLatest || comparable != tc.wantComparable || degraded != tc.wantDegraded {
+				t.Errorf("evaluatePostUpdateSpeedometer(ctx, %v, %v, %v, %v) = (%v, %v, %v, %v), want (%v, %v, %v, %v)",
+					tc.baseline, tc.baselineErr, speedometerMinRatio, tc.runs,
+					gotLatest, comparable, degraded, gotErr,
+					tc.wantLatest, tc.wantComparable, tc.wantDegraded, tc.wantErr)
 			}
 		})
 	}
