@@ -255,11 +255,12 @@ func createWebsite(s *testing.State) *httptest.Server {
 }
 
 // useWebsite attempts to open `website` in Chrome. If `expectCertPopup` is true,
-// the function will wait for and handle the cert selection window. `expectedText`
-// specifies what text should be seen on the page (for both successful and
-// failed page loads).
+// the function will wait for and handle the cert selection window. If `clickAdvanced`
+// is true, the function will click the "Advanced" button on the privacy error
+// interstitial to reveal the error code. `expectedText` specifies what text should
+// be seen on the page (for both successful and failed page loads).
 func useWebsite(ctx context.Context, s *testing.State, cr *chrome.Chrome,
-	ui *uiauto.Context, kb *input.KeyboardEventWriter, website *httptest.Server, expectCertPopup bool,
+	ui *uiauto.Context, kb *input.KeyboardEventWriter, website *httptest.Server, expectCertPopup, clickAdvanced bool,
 	expectedText string) error {
 
 	websiteConn, err := cr.NewConn(ctx, "")
@@ -288,7 +289,20 @@ func useWebsite(ctx context.Context, s *testing.State, cr *chrome.Chrome,
 		}
 	}
 
-	if err := ui.WaitUntilExists(nodewith.NameRegex(regexp.MustCompile(expectedText)).First())(ctx); err != nil {
+	expectedNode := nodewith.NameRegex(regexp.MustCompile(expectedText)).First()
+	if clickAdvanced {
+		// With VerifyQWACs enabled, Chrome hides the SSL error code (such as
+		// ERR_CERT_AUTHORITY_INVALID) under the "Advanced" section on the
+		// privacy error interstitial page.
+		privacyErrorPage := nodewith.Name("Privacy error").Role(role.RootWebArea).First()
+		advancedButton := nodewith.Name("Advanced").Role(role.Button).Ancestor(privacyErrorPage)
+		return uiauto.Combine("click Advanced and wait for expected error",
+			ui.WaitUntilExists(advancedButton),
+			ui.DoDefaultUntil(advancedButton, ui.Exists(expectedNode)),
+		)(ctx)
+	}
+
+	if err := ui.WaitUntilExists(expectedNode)(ctx); err != nil {
 		return err
 	}
 	return nil
@@ -298,7 +312,7 @@ func useWebsite(ctx context.Context, s *testing.State, cr *chrome.Chrome,
 // certificates, then opens this new website in the browser and checks if any error
 // messages is shown.
 func createAndUseWebsite(ctx context.Context, s *testing.State,
-	cr *chrome.Chrome, ui *uiauto.Context, kb *input.KeyboardEventWriter, expectCertPopup bool, expectedText string) {
+	cr *chrome.Chrome, ui *uiauto.Context, kb *input.KeyboardEventWriter, expectCertPopup, clickAdvanced bool, expectedText string) {
 
 	var loopErr error
 
@@ -308,7 +322,7 @@ func createAndUseWebsite(ctx context.Context, s *testing.State,
 		website := createWebsite(s)
 		defer website.Close()
 
-		loopErr = useWebsite(ctx, s, cr, ui, kb, website, expectCertPopup, expectedText)
+		loopErr = useWebsite(ctx, s, cr, ui, kb, website, expectCertPopup, clickAdvanced, expectedText)
 		if err := utils.CloseCurrentPage(ctx); err != nil {
 			s.Fatal("Failed to close page: ", err)
 		}
@@ -406,7 +420,7 @@ func CertSettingsPage(ctx context.Context, s *testing.State) {
 	defer deleteCACert(ctx, s, ui, conn, true /*ignoreErrors*/)
 
 	// Try opening a website without any certs, that should fail with a CA error.
-	createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, caInvalidErrorRegex)
+	createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, true /*clickAdvanced*/, caInvalidErrorRegex)
 
 	// Normal case - all certs are present and the website can be connected.
 	{
@@ -416,7 +430,7 @@ func CertSettingsPage(ctx context.Context, s *testing.State) {
 		waitForClientCert(ctx, s)
 
 		// Try to open the website again, this time it should succeed.
-		createAndUseWebsite(ctx, s, cr, ui, kb, true /*expectCertPopup*/, pageLoadedRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, true /*expectCertPopup*/, false /*clickAdvanced*/, pageLoadedRegex)
 		// Also check that client cert is usable in system settings.
 		checkCertInSystemSettings(ctx, s, cr, tconn)
 	}
@@ -426,29 +440,29 @@ func CertSettingsPage(ctx context.Context, s *testing.State) {
 		// Mark CA as not trusted for ssl and try connection to the website, it should fail.
 		setCACertTrust(ctx, s, ui, conn, checked.False)
 		waitForClientCert(ctx, s)
-		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, caInvalidErrorRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, true /*clickAdvanced*/, caInvalidErrorRegex)
 
 		// Mark CA as trusted for ssl and try connection to the website, it should succeed.
 		setCACertTrust(ctx, s, ui, conn, checked.True)
 		waitForClientCert(ctx, s)
-		createAndUseWebsite(ctx, s, cr, ui, kb, true /*expectCertPopup*/, pageLoadedRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, true /*expectCertPopup*/, false /*clickAdvanced*/, pageLoadedRegex)
 	}
 
 	// Delete and add certificates back, there should be no errors.
 	{
 		// Delete the client cert and check that now the website rejects the connection.
 		deleteClientCert(ctx, s, ui, false /*ignoreErrors*/)
-		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, connectionErrorRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, false /*clickAdvanced*/, connectionErrorRegex)
 
 		// Import a client certs again and open the website, it should succeed.
 		importClientCert(ctx, s, ui)
 		waitForClientCert(ctx, s)
-		createAndUseWebsite(ctx, s, cr, ui, kb, true /*expectCertPopup*/, pageLoadedRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, true /*expectCertPopup*/, false /*clickAdvanced*/, pageLoadedRegex)
 
 		// Delete the CA cert and check that Chrome gets the CA error again.
 		deleteCACert(ctx, s, ui, conn, false /*ignoreErrors*/)
 		waitForClientCert(ctx, s)
-		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, caInvalidErrorRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, true /*clickAdvanced*/, caInvalidErrorRegex)
 
 		// Import the CA cert and try connection to the website, it should succeed.
 		importCACert(ctx, s, ui)
@@ -460,17 +474,17 @@ func CertSettingsPage(ctx context.Context, s *testing.State) {
 			s.Fatal("Failed to reload page after CA import: ", reloadErr)
 		}
 		waitForClientCert(ctx, s)
-		createAndUseWebsite(ctx, s, cr, ui, kb, true /*expectCertPopup*/, pageLoadedRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, true /*expectCertPopup*/, false /*clickAdvanced*/, pageLoadedRegex)
 	}
 
 	// Clean certificates should have no errors.
 	{
 		// Delete the client cert and check that now the website rejects the connection.
 		deleteClientCert(ctx, s, ui, false /*ignoreErrors*/)
-		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, connectionErrorRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, false /*clickAdvanced*/, connectionErrorRegex)
 
 		// Delete the CA cert and check that Chrome gets the CA error again.
 		deleteCACert(ctx, s, ui, conn, false /*ignoreErrors*/)
-		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, caInvalidErrorRegex)
+		createAndUseWebsite(ctx, s, cr, ui, kb, false /*expectCertPopup*/, true /*clickAdvanced*/, caInvalidErrorRegex)
 	}
 }
