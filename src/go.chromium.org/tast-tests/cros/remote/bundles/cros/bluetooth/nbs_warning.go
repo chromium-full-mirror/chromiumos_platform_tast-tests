@@ -29,7 +29,7 @@ func init() {
 	testing.AddTest(&testing.Test{
 		Func:         NbsWarning,
 		Desc:         "Verifies when an NBS device is connected, a warning is shown in the QS",
-		Contacts:     []string{"chromeos-audio-bugs@google.com", "jrwu@google.com"},
+		Contacts:     []string{"lt-audio-tests@google.com", "jrwu@google.com"},
 		BugComponent: "b:776546",
 		Attr:         []string{"group:bluetooth"},
 		HardwareDeps: hwdep.D(hwdep.SkipOnFormFactor(hwdep.Chromebox)),
