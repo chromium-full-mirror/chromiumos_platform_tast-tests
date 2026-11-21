@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"go.chromium.org/tast-tests/cros/local/chrome"
+	"go.chromium.org/tast-tests/cros/local/chrome/uiauto"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/faillog"
+	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/nodewith"
+	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/role"
 	"go.chromium.org/tast-tests/cros/local/crash"
-	"go.chromium.org/tast-tests/cros/local/input"
 	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/testing"
@@ -32,7 +34,7 @@ func init() {
 		BugComponent: "b:1032705",
 		Attr:         []string{"group:mainline", "group:hw_agnostic"},
 		SoftwareDeps: []string{"chrome", "chrome_internal"},
-		Timeout:      chrome.MinLoginTimeout + time.Minute,
+		Timeout:      chrome.MinLoginTimeout + 3*time.Minute,
 		Params: []testing.Param{{
 			Val: webUIJSErrorsParams{
 				fieldTrialConfigMode: chrome.FieldTrialConfigDefault,
@@ -152,17 +154,12 @@ func checkPageLoadError(ctx, cleanupCtx context.Context, crashDirs []string, out
 	return nil
 }
 
-func checkLoggedError(ctx, cleanupCtx context.Context, crashDirs []string, outDir string) error {
+func checkLoggedError(ctx, cleanupCtx context.Context, ui *uiauto.Context, crashDirs []string, outDir string) error {
 	testing.ContextLog(ctx, "Checking for crash files after JavaScripts logs an error")
 
-	// Alt+L presses the "Log Error" button on chrome://webuijserror
-	kw, err := input.Keyboard(ctx)
-	if err != nil {
-		return errors.Wrap(err, "failed to get keyboard handle")
-	}
-	defer kw.Close(ctx)
-	if err := kw.Accel(ctx, "Alt+l"); err != nil {
-		return errors.Wrap(err, "failed to press keys")
+	btn := nodewith.Role(role.Button).Attribute("htmlId", "error-button")
+	if err := ui.DoDefault(btn)(ctx); err != nil {
+		return errors.Wrap(err, "failed to click error-button")
 	}
 
 	const (
@@ -178,17 +175,12 @@ func checkLoggedError(ctx, cleanupCtx context.Context, crashDirs []string, outDi
 	return nil
 }
 
-func checkUncaughtExceptionError(ctx, cleanupCtx context.Context, crashDirs []string, outDir string) error {
+func checkUncaughtExceptionError(ctx, cleanupCtx context.Context, ui *uiauto.Context, crashDirs []string, outDir string) error {
 	testing.ContextLog(ctx, "Checking for crash files after JavaScripts throws an unhandled exception")
 
-	// Alt+T presses the "Throw Uncaught Error" button on chrome://webuijserror
-	kw, err := input.Keyboard(ctx)
-	if err != nil {
-		return errors.Wrap(err, "failed to get keyboard handle")
-	}
-	defer kw.Close(ctx)
-	if err := kw.Accel(ctx, "Alt+t"); err != nil {
-		return errors.Wrap(err, "failed to press keys")
+	btn := nodewith.Role(role.Button).Attribute("htmlId", "exception-button")
+	if err := ui.DoDefault(btn)(ctx); err != nil {
+		return errors.Wrap(err, "failed to click exception-button")
 	}
 
 	const (
@@ -204,17 +196,12 @@ func checkUncaughtExceptionError(ctx, cleanupCtx context.Context, crashDirs []st
 	return nil
 }
 
-func checkUnhandledPromiseRejectionError(ctx, cleanupCtx context.Context, crashDirs []string, outDir string) error {
+func checkUnhandledPromiseRejectionError(ctx, cleanupCtx context.Context, ui *uiauto.Context, crashDirs []string, outDir string) error {
 	testing.ContextLog(ctx, "Checking for crash files after JavaScripts doesn't handle a promise rejection")
 
-	// Alt+P presses the "Unhandled Promise Rejection" button on chrome://webuijserror
-	kw, err := input.Keyboard(ctx)
-	if err != nil {
-		return errors.Wrap(err, "failed to get keyboard handle")
-	}
-	defer kw.Close(ctx)
-	if err := kw.Accel(ctx, "Alt+p"); err != nil {
-		return errors.Wrap(err, "failed to press keys")
+	btn := nodewith.Role(role.Button).Attribute("htmlId", "promise-button")
+	if err := ui.DoDefault(btn)(ctx); err != nil {
+		return errors.Wrap(err, "failed to click promise-button")
 	}
 
 	const (
@@ -283,19 +270,23 @@ func WebUIJSErrors(ctx context.Context, s *testing.State) {
 		s.Fatal("Couldn't get daemon store dirs path: ", err)
 	}
 
+	// The accessibility tree of the new page can take longer than the default
+	// 15s timeout to become available on VMs.
+	ui := uiauto.New(tconn).WithTimeout(30 * time.Second)
+
 	if err := checkPageLoadError(ctx, cleanupCtx, crashDirs, s.OutDir()); err != nil {
 		errorShortName = "page_load"
 		s.Error("checkPageLoadError failed: ", err)
 	}
-	if err := checkLoggedError(ctx, cleanupCtx, crashDirs, s.OutDir()); err != nil {
+	if err := checkLoggedError(ctx, cleanupCtx, ui, crashDirs, s.OutDir()); err != nil {
 		errorShortName = "log_error"
 		s.Error("checkLoggedError failed: ", err)
 	}
-	if err := checkUncaughtExceptionError(ctx, cleanupCtx, crashDirs, s.OutDir()); err != nil {
+	if err := checkUncaughtExceptionError(ctx, cleanupCtx, ui, crashDirs, s.OutDir()); err != nil {
 		errorShortName = "exception"
 		s.Error("checkUncaughtExceptionError failed: ", err)
 	}
-	if err := checkUnhandledPromiseRejectionError(ctx, cleanupCtx, crashDirs, s.OutDir()); err != nil {
+	if err := checkUnhandledPromiseRejectionError(ctx, cleanupCtx, ui, crashDirs, s.OutDir()); err != nil {
 		errorShortName = "promise_rejection"
 		s.Error("checkUnhandledPromiseRejectionError failed: ", err)
 	}
