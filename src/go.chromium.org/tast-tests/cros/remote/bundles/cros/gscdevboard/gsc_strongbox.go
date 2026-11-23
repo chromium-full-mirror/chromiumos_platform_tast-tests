@@ -22,6 +22,15 @@ import (
 	"go.chromium.org/tast/core/testing"
 )
 
+// gscStrongboxParams holds the per-GSC expectations of GSCStrongbox.
+type gscStrongboxParams struct {
+	// bootloaderStates lists the accepted values of the "bootloader_state"
+	// field that the GSC returns in the CSR DeviceInfo. The test claims
+	// "locked"; the GSC raises the claim to "unlocked" when its own state
+	// does not allow "locked".
+	bootloaderStates []string
+}
+
 func init() {
 	testing.AddTest(&testing.Test{
 		Func:    GSCStrongbox,
@@ -37,10 +46,21 @@ func init() {
 			Name:      "cr50",
 			Fixture:   fixture.GSCOpenCCD,
 			ExtraAttr: []string{"gsc_image_ti50", "gsc_h1_shield"},
+			// Cr50 derives the bootloader state from the CCD state only,
+			// and CCD is locked when the CSR is generated.
+			Val: gscStrongboxParams{bootloaderStates: []string{"locked"}},
 		}, {
 			Name:      "ti50a",
 			Fixture:   fixture.GSCOpenCCDTi50a,
 			ExtraAttr: []string{"gsc_image_ti50a", "gsc_dt_shield", "gsc_ot_shield", "gsc_he"},
+			// Ti50 with b/589792770 reports "locked" only in a normal
+			// (verified) boot with CCD closed. Dev boards and host emulation
+			// never boot in normal mode, so it reports "unlocked". Older Ti50
+			// derives the state from CCD only, like Cr50, and reports
+			// "locked".
+			// TODO(b/589792770): expect only "unlocked" once this test no
+			// longer needs to run against Ti50 firmware without that change.
+			Val: gscStrongboxParams{bootloaderStates: []string{"unlocked", "locked"}},
 		}},
 	})
 }
@@ -162,10 +182,16 @@ func strongboxRPCGenerateCertificate(ctx context.Context, s *testing.State, tpm 
 	if len(macedKeys) != keysCount {
 		s.Fatal("Wrong number of keys in CSR")
 	}
+	// Dev boards never boot in vboot normal mode, so the GSC raises the
+	// claimed "green" to "orange".
 	deviceInfo.VBState = "orange"
-	if !bytes.Equal(deviceInfo.ToCBOR(), deviceInfo2) {
-		s.Fatal("Wrong device info in CSR")
+	for _, state := range s.Param().(gscStrongboxParams).bootloaderStates {
+		deviceInfo.BootloaderState = state
+		if bytes.Equal(deviceInfo.ToCBOR(), deviceInfo2) {
+			return
+		}
 	}
+	s.Fatalf("Wrong device info in CSR: %x", deviceInfo2)
 }
 
 func generateAndTestKey(ctx context.Context, s *testing.State, tpm *utils.TpmHelper, attestKey []byte, attestPubKey *ecdsa.PublicKey, label string) {
