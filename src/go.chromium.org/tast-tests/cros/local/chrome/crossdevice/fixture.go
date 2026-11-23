@@ -458,9 +458,11 @@ func (f *crossdeviceFixture) SetUp(ctx context.Context, s *testing.FixtState) in
 			s.Fatal("Pairing with Android failed: ", err)
 		}
 		if f.allFeatures {
-			// Wait for the "Smart Lock is turned on" notification to appear,
-			// since it will cause Phone Hub to close if it's open before the notification pops up.
-			if _, err := ash.WaitForNotification(ctx, tconn, 30*time.Second, ash.WaitTitleContains("Smart Lock is turned on")); err != nil {
+			// Wait for the Smart Lock notification ("Smart Lock is turned on" on
+			// initial setup, or "Smart Lock phone changed" when switching hosts on a
+			// shared account) to appear, since it will cause Phone Hub to close if
+			// it's open before the notification pops up.
+			if _, err := ash.WaitForNotification(ctx, tconn, 30*time.Second, isSmartLockNotification); err != nil {
 				s.Log("Smart Lock notification did not appear after 30 seconds, proceeding anyways")
 			}
 
@@ -485,8 +487,8 @@ func (f *crossdeviceFixture) SetUp(ctx context.Context, s *testing.FixtState) in
 				s.Fatal("Failed to enable Recent Photos and Notificaion on the phone: ", err)
 			}
 		}
-		if _, err := ash.WaitForNotification(ctx, tconn, 90*time.Second, ash.WaitTitleContains("Connected to")); err != nil {
-			s.Fatal("Did not receive notification that Chromebook and Phone are paired")
+		if _, err := ash.WaitForNotification(ctx, tconn, 90*time.Second, isPairedNotification); err != nil {
+			s.Fatal("Did not receive notification that Chromebook and Phone are paired: ", err)
 		}
 		s.Log("Pairing with Android phone successful")
 	}
@@ -691,6 +693,32 @@ func (f *crossdeviceFixture) PairWithAndroid(ctx context.Context, tconn *chrome.
 		return errors.Wrap(err, "failed waiting for the connected device to appear in OS settings")
 	}
 	return nil
+}
+
+// isSmartLockNotification reports whether n is either the Smart Lock enabled
+// notification (initial setup) or the Smart Lock phone changed notification
+// (when switching verified hosts on a shared account).
+func isSmartLockNotification(n *ash.Notification) bool {
+	if n == nil {
+		return false
+	}
+	return strings.Contains(n.Title, "Smart Lock is turned on") || strings.Contains(n.Title, "Smart Lock phone changed")
+}
+
+// isPairedNotification reports whether n is a MultiDevice setup notification
+// indicating that the Chromebook is paired with a phone, matching both initial
+// pairing ("Connected to <Phone>") and host-switched pairing ("<Phone> added"
+// with message "<Device> connected to a new phone").
+func isPairedNotification(n *ash.Notification) bool {
+	const setupNotificationID = "cros_multi_device_setup_notification_id"
+	if n == nil || n.ID != setupNotificationID {
+		return false
+	}
+	if strings.HasPrefix(n.Title, "Connected to ") {
+		return true
+	}
+	return strings.HasSuffix(n.Title, " added") &&
+		strings.Contains(n.Message, "connected to a new phone")
 }
 
 // saveDeviceAttributes saves the CrOS and Android device attributes as a formatted JSON at the specified filepath.
