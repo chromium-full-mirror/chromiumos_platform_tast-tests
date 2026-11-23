@@ -60,7 +60,6 @@ func RkpRegistration(ctx context.Context, s *testing.State) {
 	cr, err := chrome.New(ctx,
 		chrome.ARCEnabled(),
 		chrome.UnRestrictARCCPU(),
-		chrome.EnableFeatures("ArcAttestation"),
 		chrome.ExtraArgs(arc.DisableSyncFlags()...))
 	if err != nil {
 		s.Fatal("Failed to connect to Chrome: ", err)
