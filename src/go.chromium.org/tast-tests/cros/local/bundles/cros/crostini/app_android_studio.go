@@ -5,6 +5,7 @@
 package crostini
 
 import (
+	"bufio"
 	"context"
 	"os"
 	"path/filepath"
@@ -18,8 +19,10 @@ import (
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/role"
 	"go.chromium.org/tast-tests/cros/local/crostini"
 	"go.chromium.org/tast-tests/cros/local/uidetection"
+	"go.chromium.org/tast-tests/cros/local/vm"
 
 	"go.chromium.org/tast/core/ctxutil"
+	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/testing"
 	"go.chromium.org/tast/core/testing/hwdep"
 )
@@ -67,16 +70,8 @@ func AppAndroidStudio(ctx context.Context, s *testing.State) {
 	defer cancel()
 
 	for _, file := range []string{"android-studio-linux.tar.gz", "android-studio-sdk.tar.gz"} {
-		if err := cont.PushFile(ctx, s.DataPath(file), file); err != nil {
-			s.Fatalf("Failed to push %q: %v", file, err)
-		}
-
-		if err := cont.Command(ctx, "tar", "xf", file).Run(testexec.DumpLogOnError); err != nil {
+		if err := extractArchiveToContainer(ctx, cont, s.DataPath(file)); err != nil {
 			s.Fatalf("Failed to extract %q: %v", file, err)
-		}
-
-		if err := cont.Command(ctx, "rm", "-f", file).Run(testexec.DumpLogOnError); err != nil {
-			s.Fatalf("Failed to delete %q: %v", file, err)
 		}
 	}
 
@@ -202,4 +197,34 @@ func AppAndroidStudio(ctx context.Context, s *testing.State) {
 	}
 
 	//TODO(jinrongwu): UI test on android studio code.
+}
+
+// extractArchiveToContainer streams a host tar or tar.gz archive into tar
+// inside the container over vsh stdin.
+func extractArchiveToContainer(ctx context.Context, cont *vm.Container, hostPath string) error {
+	f, err := os.Open(hostPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	// Wrap f in bufio.Reader so Go's os/exec allocates an OS pipe for Cmd.Stdin
+	// rather than passing the regular file descriptor directly; vsh_client only
+	// forwards stdin when fstat reports S_ISFIFO.
+	r := bufio.NewReader(f)
+	magic, err := r.Peek(2)
+	if err != nil {
+		return errors.Wrap(err, "failed to read archive header")
+	}
+
+	// android-studio-sdk.tar.gz is an uncompressed POSIX tar archive despite its
+	// .tar.gz filename, so select gzip decompression from the magic bytes.
+	tarFlag := "-xf"
+	if magic[0] == 0x1f && magic[1] == 0x8b {
+		tarFlag = "-xzf"
+	}
+
+	cmd := cont.Command(ctx, "tar", tarFlag, "-")
+	cmd.Stdin = r
+	return cmd.Run(testexec.DumpLogOnError)
 }
