@@ -12,6 +12,9 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"golang.org/x/sys/unix"
+
+	"go.chromium.org/tast-tests/cros/local/crostini/ui/settings"
+	"go.chromium.org/tast-tests/cros/local/vm"
 )
 
 func TestFormatStatfsUsageLines(t *testing.T) {
@@ -95,5 +98,53 @@ func TestReportDiskUsageForRoots(t *testing.T) {
 	missingEncrypted := filepath.Join(t.TempDir(), "missing-encrypted")
 	if err := reportDiskUsageForRoots(context.Background(), statefulDir, missingEncrypted); err == nil || !strings.Contains(err.Error(), missingEncrypted) {
 		t.Errorf("reportDiskUsageForRoots(%q, %q) = %v; want error containing %q", statefulDir, missingEncrypted, err, missingEncrypted)
+	}
+}
+
+type stubTestingState struct {
+	dataDir string
+}
+
+func (s stubTestingState) DataPath(p string) string {
+	return filepath.Join(s.dataDir, p)
+}
+
+func TestGetInstallerOptions(t *testing.T) {
+	st := stubTestingState{dataDir: "/tmp/tast-data"}
+
+	for _, tc := range []struct {
+		name           string
+		largeContainer bool
+		wantMinDisk    uint64
+		wantSoftMin    bool
+		wantRootfsSub  string
+	}{
+		{
+			name:           "regular",
+			largeContainer: false,
+			wantMinDisk:    0,
+			wantSoftMin:    false,
+			wantRootfsSub:  "crostini_test_container_rootfs_bookworm_",
+		},
+		{
+			name:           "large_container",
+			largeContainer: true,
+			wantMinDisk:    8 * settings.SizeGB,
+			wantSoftMin:    true,
+			wantRootfsSub:  "crostini_app_test_container_rootfs_bookworm_",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := GetInstallerOptions(st, vm.DebianBookworm, tc.largeContainer, "testuser")
+			if got.MinDiskSize != tc.wantMinDisk {
+				t.Errorf("GetInstallerOptions(largeContainer=%t).MinDiskSize = %d, want %d", tc.largeContainer, got.MinDiskSize, tc.wantMinDisk)
+			}
+			if got.IsSoftMinimum != tc.wantSoftMin {
+				t.Errorf("GetInstallerOptions(largeContainer=%t).IsSoftMinimum = %t, want %t", tc.largeContainer, got.IsSoftMinimum, tc.wantSoftMin)
+			}
+			if !strings.Contains(got.ContainerRootfsPath, tc.wantRootfsSub) {
+				t.Errorf("GetInstallerOptions(largeContainer=%t).ContainerRootfsPath = %q, want substring %q", tc.largeContainer, got.ContainerRootfsPath, tc.wantRootfsSub)
+			}
+		})
 	}
 }

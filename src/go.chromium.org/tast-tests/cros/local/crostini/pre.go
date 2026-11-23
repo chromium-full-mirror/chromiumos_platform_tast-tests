@@ -19,6 +19,7 @@ import (
 	"go.chromium.org/tast-tests/cros/local/chrome"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/faillog"
 	cui "go.chromium.org/tast-tests/cros/local/crostini/ui"
+	"go.chromium.org/tast-tests/cros/local/crostini/ui/settings"
 	dlcutil "go.chromium.org/tast-tests/cros/local/dlc"
 	"go.chromium.org/tast-tests/cros/local/input"
 	"go.chromium.org/tast-tests/cros/local/terminalapp"
@@ -435,13 +436,22 @@ func GetContainerRootfsArtifact(debianVersion string, largeContainer bool) strin
 }
 
 // GetInstallerOptions returns an InstallationOptions struct with data
-// paths, and debian version set appropriately for the test.
+// paths, and debian version set appropriately for the test. For large
+// containers, it also sets a soft 8 GiB minimum disk size.
 func GetInstallerOptions(s testingState, debianVersion vm.ContainerDebianVersion, largeContainer bool, userName string) *cui.InstallationOptions {
 	iOptions := &cui.InstallationOptions{
 		ContainerMetadataPath: s.DataPath(GetContainerMetadataArtifact(debianVersion.Codename, largeContainer)),
 		ContainerRootfsPath:   s.DataPath(GetContainerRootfsArtifact(debianVersion.Codename, largeContainer)),
 		DebianVersion:         debianVersion,
 		UserName:              userName,
+	}
+	// When host stateful free space dips below 11 GiB, crostini_installer drops
+	// the default VM disk size from 10 GiB to roughly half of free space (< 6 GiB),
+	// causing guest ENOSPC for large-container app tests while Tast also requires
+	// ~1.4 GiB of host headroom for post-fixture test data downloads.
+	if largeContainer {
+		iOptions.MinDiskSize = 8 * settings.SizeGB
+		iOptions.IsSoftMinimum = true
 	}
 
 	return iOptions

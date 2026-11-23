@@ -53,7 +53,11 @@ func (o CrostiniOptions) Activate(ctx context.Context, cr *chrome.Chrome, tconn 
 	testing.ContextLog(ctx, "Creating Crostini")
 	iOptions := crostini.GetInstallerOptions(st, o.DebianVersion, o.LargeContainer, cr.NormalizedUser())
 	iOptions.UserName = cr.NormalizedUser()
-	iOptions.MinDiskSize = o.MinDiskSize
+	if o.MinDiskSize != 0 {
+		iOptions.MinDiskSize = o.MinDiskSize
+		// Clear any soft minimum set by GetInstallerOptions for large containers.
+		iOptions.IsSoftMinimum = false
+	}
 	if _, err := cui.InstallCrostini(ctx, tconn, cr, iOptions); err != nil {
 		return nil, errors.Wrap(err, "installing Crostini")
 	}

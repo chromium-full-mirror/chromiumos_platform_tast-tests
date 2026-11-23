@@ -62,11 +62,60 @@ func New(tconn *chrome.TestConn) *Installer {
 	return &Installer{tconn}
 }
 
-// SetDiskSize uses the slider on the Installer options pane to set the disk
-// size to the specified disk size.
-// If targetSize is smaller/greater than the possible minimum/maximum size, use
-// the extremum size if IsSoftExtremum=true, or return an error otherwise.
-func (p *Installer) SetDiskSize(ctx context.Context, cr *chrome.Chrome, targetSize uint64, IsSoftExtremum bool) (uint64, error) {
+// EnsureMinDiskSize ensures the Installer options pane selects a disk size of
+// at least targetSize. When the currently selected disk size (the recommended
+// default or an already-shown slider) is already at least targetSize, it keeps
+// the current selection without opening the "Custom" slider.
+// Otherwise, it adjusts the slider; if targetSize falls outside the slider's
+// [min, max] range, it clamps to the extremum when IsSoftExtremum is true, or
+// returns an error.
+// The installer must already show the options pane (e.g. after
+// settings.OpenLinuxInstallerAndClickNext).
+func (p *Installer) EnsureMinDiskSize(ctx context.Context, cr *chrome.Chrome, targetSize uint64, IsSoftExtremum bool) (uint64, error) {
+	const (
+		installerURL      = "chrome://crostini-installer/"
+		crostiniInstaller = "crostini-installer-app"
+	)
+	f := func(t *chrome.Target) bool { return strings.HasPrefix(t.URL, installerURL) }
+	conn, err := cr.NewConnForTarget(ctx, f)
+	if err != nil {
+		return 0, errors.Wrapf(err, "failed to connect to installer page %s", installerURL)
+	}
+	defer conn.Close()
+
+	// Preserve the currently selected disk size (e.g. the 10 GiB recommended
+	// default when host free space is >= 11 GiB, or an already-visible slider)
+	// when it already satisfies targetSize without switching to "Custom" or
+	// shrinking the slider. The installer populates the disk size ticks before
+	// it shows the options pane, so a missing tick is an error rather than a
+	// state to wait for.
+	var currentSize uint64
+	if err := conn.Call(ctx, &currentSize, `(selector) => {
+		const app = document.querySelector(selector);
+		if (!app) {
+			throw new Error('Cannot find ' + selector + '.');
+		}
+		let tickIndex;
+		if (app.showDiskSlider_) {
+			tickIndex = app.shadowRoot?.querySelector('#diskSlider')?.value;
+			if (tickIndex == null) {
+				throw new Error('Cannot find #diskSlider value while slider is shown.');
+			}
+		} else {
+			tickIndex = app.defaultDiskSizeTick_;
+		}
+		const tick = app.diskSizeTicks_?.[tickIndex];
+		if (tick?.value == null) {
+			throw new Error('Cannot find the current disk size tick.');
+		}
+		return Number(tick.value);
+	}`, crostiniInstaller); err != nil {
+		return 0, errors.Wrap(err, "failed to query the current disk size")
+	}
+	if currentSize >= targetSize {
+		return currentSize, nil
+	}
+
 	radioGroup := nodewith.Role(role.RadioGroup).Ancestor(InstallWindow)
 	customStaticText := nodewith.Name("Custom").Role(role.StaticText).Ancestor(radioGroup)
 	slider := nodewith.Role(role.Slider).Ancestor(InstallWindow)
@@ -93,17 +142,7 @@ func (p *Installer) SetDiskSize(ctx context.Context, cr *chrome.Chrome, targetSi
 		return 0, errors.Wrap(err, "failed to focus slider")
 	}
 
-	const installerURL = "chrome://crostini-installer/"
-	f := func(t *chrome.Target) bool { return strings.HasPrefix(t.URL, installerURL) }
-	conn, err := cr.NewConnForTarget(ctx, f)
-	if err != nil {
-		return 0, errors.Wrapf(err, "failed to connect to installer page %s", installerURL)
-	}
-	defer conn.Close()
-
-	const crostiniInstaller = "crostini-installer-app"
 	return settings.UpdateDiskSizeSliderWithJS(ctx, conn, crostiniInstaller, targetSize, IsSoftExtremum)
-
 }
 
 // checkErrorMessage checks to see if an error message is currently displayed in the
@@ -252,7 +291,7 @@ func InstallBaguette(ctx context.Context, tconn *chrome.TestConn, cr *chrome.Chr
 	var resultDiskSize uint64
 	var err error
 	if iOptions.MinDiskSize != 0 {
-		resultDiskSize, err = installer.SetDiskSize(ctx, cr, iOptions.MinDiskSize, iOptions.IsSoftMinimum)
+		resultDiskSize, err = installer.EnsureMinDiskSize(ctx, cr, iOptions.MinDiskSize, iOptions.IsSoftMinimum)
 		if err != nil {
 			return 0, errors.Wrap(err, "failed to set disk size in installation dialog")
 		}
@@ -308,7 +347,7 @@ func InstallCrostini(ctx context.Context, tconn *chrome.TestConn, cr *chrome.Chr
 	}
 	var resultDiskSize uint64
 	if iOptions.MinDiskSize != 0 {
-		resultDiskSize, err = installer.SetDiskSize(ctx, cr, iOptions.MinDiskSize, iOptions.IsSoftMinimum)
+		resultDiskSize, err = installer.EnsureMinDiskSize(ctx, cr, iOptions.MinDiskSize, iOptions.IsSoftMinimum)
 		if err != nil {
 			return 0, errors.Wrap(err, "failed to set disk size in installation dialog")
 		}
