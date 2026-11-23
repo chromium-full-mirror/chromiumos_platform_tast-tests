@@ -15,8 +15,10 @@ import (
 	"go.chromium.org/tast-tests/cros/common/testexec"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/faillog"
+	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/mouse"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/nodewith"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/role"
+	"go.chromium.org/tast-tests/cros/local/coords"
 	"go.chromium.org/tast-tests/cros/local/crostini"
 	"go.chromium.org/tast-tests/cros/local/uidetection"
 	"go.chromium.org/tast-tests/cros/local/vm"
@@ -127,11 +129,14 @@ func AppAndroidStudio(ctx context.Context, s *testing.State) {
 	androidWindow := nodewith.NameStartingWith("Import Android Studio Settings").Role(role.Window).First()
 	newProjectWindow := nodewith.NameStartingWith("My Application").Role(role.Window).First()
 	setupWizardWindow := nodewith.NameStartingWith("Android Studio Setup Wizard").Role(role.Window).First()
+	welcomeWindow := nodewith.NameStartingWith("Welcome to Android Studio").Role(role.Window).First()
 	newProjectDialog := nodewith.NameStartingWith("New Project").Role(role.Window).First()
 	nextButton := uidetection.Word("Next")
 	finishButton := uidetection.Word("Finish")
 	analyticsText := uidetection.TextBlock(strings.Split("Allow Google", " "))
 	firstRunText := uidetection.TextBlock(strings.Split("First Run", " "))
+	newProjectText := uidetection.TextBlock(strings.Split("New Project", " "), uidetection.SpecifiedWordsOnly(true)).WithinA11yNode(welcomeWindow)
+	saveLocationText := uidetection.TextBlock(strings.Split("Save location", " ")).WithinA11yNode(newProjectDialog)
 	ud := uidetection.NewDefault(tconn).WithScreenshotResizing()
 
 	// The setup wizard shows the "Emulator Settings" page only when /dev/kvm
@@ -153,19 +158,67 @@ func AppAndroidStudio(ctx context.Context, s *testing.State) {
 		emulatorSettingsPage = func(context.Context) error { return nil }
 	}
 
+	// On the Welcome window, initial keyboard focus lands on "Projects" in the
+	// left sidebar and the "New Project" text label is not clickable; click the
+	// [+] icon button centered directly above the "New Project" label (DoDefault
+	// is unavailable on Exo guest surfaces, and XWayland Swing requires pointer
+	// motion before the click to register the target).
+	clickNewProjectButton := func(ctx context.Context) error {
+		// Poll ud.Location until two consecutive rects match to tolerate transient
+		// screenshot/OCR errors and ensure the label position has settled while
+		// reusing the resulting coordinates for the click.
+		var lastLoc, loc *uidetection.Location
+		if err := testing.Poll(ctx, func(ctx context.Context) error {
+			curLoc, err := ud.Location(ctx, newProjectText)
+			if err != nil {
+				lastLoc = nil
+				return err
+			}
+			if lastLoc == nil || curLoc.Rect != lastLoc.Rect {
+				lastLoc = curLoc
+				return errors.New("New Project label location has not stabilized yet")
+			}
+			loc = curLoc
+			return nil
+		}, &testing.PollOptions{Timeout: time.Minute}); err != nil {
+			return errors.Wrap(err, "failed to find stable New Project label location")
+		}
+		winLoc, err := uiauto.New(tconn).ImmediateLocation(ctx, welcomeWindow)
+		if err != nil {
+			return errors.Wrap(err, "failed to get Welcome window location")
+		}
+		// The [+] icon tile (~4x label height) sits ~1x label height above the
+		// "New Project" label, so 3 * loc.Height above loc.Top targets its center.
+		plusButton := coords.NewPoint(loc.CenterPoint().X, loc.Top-3*loc.Height)
+		if !plusButton.In(*winLoc) {
+			return errors.Errorf("computed New Project [+] button %v is outside Welcome window %v (label rect: %v)", plusButton, *winLoc, loc.Rect)
+		}
+		s.Logf("Clicking New Project [+] button at %v (label rect: %v)", plusButton, loc.Rect)
+		if err := mouse.Move(tconn, plusButton, 250*time.Millisecond)(ctx); err != nil {
+			return errors.Wrap(err, "failed to move mouse to New Project [+] button")
+		}
+		if err := mouse.Click(tconn, plusButton, mouse.LeftButton)(ctx); err != nil {
+			return errors.Wrap(err, "failed to click New Project [+] button")
+		}
+		return nil
+	}
+
 	if err := uiauto.NamedCombine("Create a new project with defaults",
-		uiauto.New(tconn).WithTimeout(30*time.Second).WaitUntilExists(androidWindow),
+		// Cold JVM and Swing initialization on low-end boards can exceed the
+		// default timeout.
+		uiauto.New(tconn).WithTimeout(2*time.Minute).WaitUntilExists(androidWindow),
 		// Two-letter words normally need an exact match.
 		ud.LeftClick(uidetection.Word("O?K", uidetection.RegexMode(true)).First()),
-		// The analytics consent dialog is flaky. Look for the body
-		// text and use keyboard to dismiss as the buttons may be
-		// off-screen.
-		// The initialization process may take longer than the default timeout 60s.
+		// Initialization before the analytics dialog may exceed the default 60s
+		// timeout.
 		ud.WithTimeout(2*time.Minute).WaitUntilExists(analyticsText),
-		uiauto.New(tconn).WithTimeout(time.Minute).RetryUntil(
-			keyboard.AccelAction("esc"),
-			ud.Gone(analyticsText),
-		),
+		// Click the body text to ensure the XWayland Swing dialog holds input
+		// focus (DoDefault is unavailable on Exo guest surfaces), then press Esc
+		// because Swing intermittently clips the bottom action buttons ("Don't
+		// send") off-screen.
+		ud.LeftClick(analyticsText.First()),
+		keyboard.AccelAction("esc"),
+		ud.WaitUntilGone(analyticsText),
 		// Dismiss the dialog warning about no network.
 		ud.WaitUntilExists(firstRunText),
 		ud.LeftClick(uidetection.Word("Cancel").First()),
@@ -180,15 +233,14 @@ func AppAndroidStudio(ctx context.Context, s *testing.State) {
 		ud.LeftClick(finishButton.WithinA11yNode(setupWizardWindow)),
 		ud.WaitUntilExists(uidetection.TextBlock(strings.Split("SDK is up to date", " ")).WithinA11yNode(setupWizardWindow)),
 		ud.LeftClick(finishButton.WithinA11yNode(setupWizardWindow)),
-		ud.WaitUntilExists(uidetection.TextBlock(strings.Split("Welcome to Android Studio", " "))),
-		// Activate the "New Project" button. The text label is not clickable.
-		uiauto.New(tconn).WithTimeout(time.Minute).RetryUntil(
-			keyboard.AccelAction("space"),
-			ud.Exists(uidetection.Word("Templates").WithinA11yNode(newProjectDialog)),
-		),
+		uiauto.New(tconn).WithTimeout(time.Minute).WaitForLocation(welcomeWindow),
+		clickNewProjectButton,
+		ud.WaitUntilExists(uidetection.Word("Templates").WithinA11yNode(newProjectDialog)),
 		ud.LeftClick(nextButton.WithinA11yNode(newProjectDialog)),
-		// Use ImmediateScreenshot to avoid issues with blinking cursors on the following screen.
-		ud.WithScreenshotStrategy(uidetection.ImmediateScreenshot).WaitUntilExists(uidetection.TextBlock(strings.Split("Empty Activity", " ")).First()),
+		// Wait for "Save location" (unique to page 2 of the New Project wizard)
+		// so "Finish" is not clicked before the page transition completes. Use
+		// ImmediateScreenshot to avoid waiting on the blinking cursor in "Name".
+		ud.WithScreenshotStrategy(uidetection.ImmediateScreenshot).WaitUntilExists(saveLocationText),
 		ud.WithScreenshotStrategy(uidetection.ImmediateScreenshot).LeftClick(finishButton.WithinA11yNode(newProjectDialog)),
 		uiauto.New(tconn).WithTimeout(time.Minute).WaitUntilExists(newProjectWindow),
 		crostini.TakeAppScreenshot("android_studio"),
