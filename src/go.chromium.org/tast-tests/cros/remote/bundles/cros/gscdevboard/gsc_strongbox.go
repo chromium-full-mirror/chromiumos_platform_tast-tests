@@ -89,7 +89,7 @@ func GSCStrongbox(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed HardwareInfo: ", err)
 	}
 
-	err = utils.StrongboxSetHalBootInfo(ctx, tpm, 0x027100, 0x031710, 0x01350245, 0x013502450)
+	err = utils.StrongboxSetHalBootInfo(ctx, tpm, s.Param().(gscStrongboxParams).gsc, 0x027100, 0x031710, 0x01350245, 0x013502450)
 	if err != nil {
 		s.Fatal("Failed SetHalBootInfo: ", err)
 	}

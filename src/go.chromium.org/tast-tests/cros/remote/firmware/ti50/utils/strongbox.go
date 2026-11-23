@@ -301,13 +301,40 @@ func StrongboxHardwareInfo(ctx context.Context, tpm *TpmHelper) (err error) {
 }
 
 // StrongboxSetHalBootInfo sends SetHalBootInfo.
-func StrongboxSetHalBootInfo(ctx context.Context, tpm *TpmHelper, osVersion, osPatchlevel, vendorPatchlevel, bootPatchlevel uint32) (err error) {
-	var buf []byte
-	buf = binary.LittleEndian.AppendUint32(buf, osVersion)
-	buf = binary.LittleEndian.AppendUint32(buf, osPatchlevel)
-	buf = binary.LittleEndian.AppendUint32(buf, vendorPatchlevel)
-	buf = binary.LittleEndian.AppendUint32(buf, bootPatchlevel)
-	sbErr, response, err := StrongboxCommand(ctx, tpm, SetHalBootInfo, buf)
+//
+// Cr50 and older Ti50 take four words, [os_version][os_patchlevel]
+// [boot_patchlevel][vendor_patchlevel]. Newer Ti50 takes three words,
+// [os_version][os_patchlevel][vendor_patchlevel]. Each Ti50 rejects the other
+// layout with InvalidArgument without provisioning anything, so for Ti50 send
+// three words first and fall back to four.
+func StrongboxSetHalBootInfo(ctx context.Context, tpm *TpmHelper, gsc StrongboxGSC, osVersion, osPatchlevel, bootPatchlevel, vendorPatchlevel uint32) (err error) {
+	fourWords := func() []byte {
+		var buf []byte
+		buf = binary.LittleEndian.AppendUint32(buf, osVersion)
+		buf = binary.LittleEndian.AppendUint32(buf, osPatchlevel)
+		buf = binary.LittleEndian.AppendUint32(buf, bootPatchlevel)
+		return binary.LittleEndian.AppendUint32(buf, vendorPatchlevel)
+	}
+	var sbErr StrongboxError
+	var response []byte
+	if gsc == StrongboxTi50 {
+		var buf []byte
+		buf = binary.LittleEndian.AppendUint32(buf, osVersion)
+		buf = binary.LittleEndian.AppendUint32(buf, osPatchlevel)
+		buf = binary.LittleEndian.AppendUint32(buf, vendorPatchlevel)
+		sbErr, response, err = StrongboxCommand(ctx, tpm, SetHalBootInfo, buf)
+		if err != nil {
+			return
+		}
+		// TODO(b/510050655): drop the fallback for Ti50 once this test no
+		// longer needs to run against Ti50 firmware that takes four words.
+		if sbErr == InvalidArgument {
+			testing.ContextLog(ctx, "SetHalBootInfo: three words rejected, retrying with four")
+			sbErr, response, err = StrongboxCommand(ctx, tpm, SetHalBootInfo, fourWords())
+		}
+	} else {
+		sbErr, response, err = StrongboxCommand(ctx, tpm, SetHalBootInfo, fourWords())
+	}
 	if err != nil {
 		return
 	}
