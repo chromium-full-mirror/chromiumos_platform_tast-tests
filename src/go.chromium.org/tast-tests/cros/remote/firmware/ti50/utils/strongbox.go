@@ -399,8 +399,23 @@ func appendBytesTag(tags []byte, tag uint32, bytes []byte) []byte {
 	return append(tags, make([]byte, align(len))...)
 }
 
+// StrongboxGSC selects the GSC-specific request layout and response
+// expectations of the Strongbox helpers.
+type StrongboxGSC int
+
+const (
+	// StrongboxCr50 is Cr50.
+	StrongboxCr50 StrongboxGSC = iota
+	// StrongboxTi50 is Ti50.
+	StrongboxTi50
+)
+
 // StrongboxGenerateKey sends DeviceGenerateKey.
-func StrongboxGenerateKey(ctx context.Context, tpm *TpmHelper, attestKey []byte) (blob, cert []byte, err error) {
+//
+// For Ti50 it sends a request that matches what the platform sends, which
+// newer and older Ti50 both accept. Cr50 takes a different request.
+func StrongboxGenerateKey(ctx context.Context, tpm *TpmHelper, gsc StrongboxGSC, attestKey []byte) (blob, cert []byte, err error) {
+	isTi50 := gsc == StrongboxTi50
 	// Issuer is ASN1:
 	// SEQUENCE 0x30 <size = 0x1f>
 	// SET 0x31 <size = 0x1d>
@@ -415,6 +430,10 @@ func StrongboxGenerateKey(ctx context.Context, tpm *TpmHelper, attestKey []byte)
 		tags = binary.LittleEndian.AppendUint32(tags, kmAlgEc)
 		tags = binary.LittleEndian.AppendUint32(tags, kmTagKeySize)
 		tags = binary.LittleEndian.AppendUint32(tags, 256)
+		if isTi50 {
+			tags = binary.LittleEndian.AppendUint32(tags, kmTagEcCurve)
+			tags = binary.LittleEndian.AppendUint32(tags, kmEcCurveP256)
+		}
 		tags = binary.LittleEndian.AppendUint32(tags, kmTagPurpose)
 		tags = binary.LittleEndian.AppendUint32(tags, kmPurposeSign)
 		tags = binary.LittleEndian.AppendUint32(tags, kmTagDigest)
@@ -432,6 +451,10 @@ func StrongboxGenerateKey(ctx context.Context, tpm *TpmHelper, attestKey []byte)
 		tags = binary.LittleEndian.AppendUint32(tags, kmAlgEc)
 		tags = binary.LittleEndian.AppendUint32(tags, kmTagKeySize)
 		tags = binary.LittleEndian.AppendUint32(tags, 256)
+		if isTi50 {
+			tags = binary.LittleEndian.AppendUint32(tags, kmTagEcCurve)
+			tags = binary.LittleEndian.AppendUint32(tags, kmEcCurveP256)
+		}
 		tags = binary.LittleEndian.AppendUint32(tags, kmTagPurpose)
 		tags = binary.LittleEndian.AppendUint32(tags, kmPurposeSign)
 		tags = binary.LittleEndian.AppendUint32(tags, kmTagDigest)
@@ -448,18 +471,30 @@ func StrongboxGenerateKey(ctx context.Context, tpm *TpmHelper, attestKey []byte)
 		tags = binary.LittleEndian.AppendUint32(tags, kmTagNoAuthRequired)
 		tags = appendBytesTag(tags, kmTagAttestationChallenge, []byte("2025-11-05T19:57:14.294Z"))
 		tags = appendBytesTag(tags, kmTagAttestationApplicationID, []byte("com.google.android.gms"))
-		tags = appendBytesTag(tags, kmTagAttestationIDBrand, []byte("google"))
-		tags = appendBytesTag(tags, kmTagAttestationIDDevice, []byte("brya"))
-		tags = appendBytesTag(tags, kmTagAttestationIDProduct, []byte("brya"))
-		tags = appendBytesTag(tags, kmTagAttestationIDSerial, []byte("5CD5231RQK"))
-		tags = appendBytesTag(tags, kmTagAttestationIDManufacturer, []byte("Google"))
-		tags = appendBytesTag(tags, kmTagAttestationIDModel, []byte("Brya"))
+		if !isTi50 {
+			// Ti50 needs these device IDs provisioned, and they are not
+			// on dev boards or in host emulation.
+			tags = appendBytesTag(tags, kmTagAttestationIDBrand, []byte("google"))
+			tags = appendBytesTag(tags, kmTagAttestationIDDevice, []byte("brya"))
+			tags = appendBytesTag(tags, kmTagAttestationIDProduct, []byte("brya"))
+			tags = appendBytesTag(tags, kmTagAttestationIDSerial, []byte("5CD5231RQK"))
+			tags = appendBytesTag(tags, kmTagAttestationIDManufacturer, []byte("Google"))
+			tags = appendBytesTag(tags, kmTagAttestationIDModel, []byte("Brya"))
+		}
+	}
+	if isTi50 {
+		tags = binary.LittleEndian.AppendUint32(tags, kmTagCertificateNotBefore)
+		tags = binary.LittleEndian.AppendUint64(tags, 0)
+		tags = binary.LittleEndian.AppendUint32(tags, kmTagCertificateNotAfter)
+		tags = binary.LittleEndian.AppendUint64(tags, 253402300799000) // 9999-12-31T23:59:59Z
 	}
 	var buf []byte
 	buf = binary.LittleEndian.AppendUint32(buf, uint32(len(tags)/4))
 	buf = append(buf, tags...)
 	buf = append(buf, attestKey...)
-	buf = appendAlignedBytes(buf, issuer)
+	if !isTi50 || haveAttestKey {
+		buf = appendAlignedBytes(buf, issuer)
+	}
 	sbErr, response, err := StrongboxCommand(ctx, tpm, DeviceGenerateKey, buf)
 	if err != nil {
 		return
@@ -521,33 +556,50 @@ func StrongboxGenerateKey(ctx context.Context, tpm *TpmHelper, attestKey []byte)
 	}
 
 	if haveAttestKey {
-		if hwLen != 21 {
-			err = errors.Errorf("Wrong HW len: %d", hwLen)
+		// Ti50 also reports the EC_CURVE it is sent.
+		wantHwLen := uint32(21)
+		if isTi50 {
+			wantHwLen = 23
+		}
+		if hwLen != wantHwLen {
+			err = errors.Errorf("Wrong HW len: got %d want %d", hwLen, wantHwLen)
 			return
 		}
-		var want []byte
-		want = binary.LittleEndian.AppendUint32(want, kmTagOrigin)
-		want = binary.LittleEndian.AppendUint32(want, kmOriginGenerated)
-		want = binary.LittleEndian.AppendUint32(want, kmTagOsVersion)
-		want = binary.LittleEndian.AppendUint32(want, 0x027100)
-		want = binary.LittleEndian.AppendUint32(want, kmTagOsPatchlevel)
-		want = binary.LittleEndian.AppendUint32(want, 0x031710)
-		want = binary.LittleEndian.AppendUint32(want, kmTagVendorPatchlevel)
-		want = binary.LittleEndian.AppendUint32(want, 0x013502450)
-		want = binary.LittleEndian.AppendUint32(want, kmTagBootPatchlevel)
-		want = binary.LittleEndian.AppendUint32(want, 0x01350245)
-		want = binary.LittleEndian.AppendUint32(want, kmTagAlgorithm)
-		want = binary.LittleEndian.AppendUint32(want, kmAlgEc)
-		want = binary.LittleEndian.AppendUint32(want, kmTagKeySize)
-		want = binary.LittleEndian.AppendUint32(want, 256)
-		want = binary.LittleEndian.AppendUint32(want, kmTagPurpose)
-		want = binary.LittleEndian.AppendUint32(want, kmPurposeSign)
-		want = binary.LittleEndian.AppendUint32(want, kmTagDigest)
-		want = binary.LittleEndian.AppendUint32(want, kmDigestSha2256)
-		want = binary.LittleEndian.AppendUint32(want, kmTagDigest)
-		want = binary.LittleEndian.AppendUint32(want, kmDigestSha2512)
-		want = binary.LittleEndian.AppendUint32(want, kmTagNoAuthRequired)
-		if !bytes.Equal(hwTags, want) {
+		wantTags := func(bootPatchlevel uint32) []byte {
+			var want []byte
+			want = binary.LittleEndian.AppendUint32(want, kmTagOrigin)
+			want = binary.LittleEndian.AppendUint32(want, kmOriginGenerated)
+			want = binary.LittleEndian.AppendUint32(want, kmTagOsVersion)
+			want = binary.LittleEndian.AppendUint32(want, 0x027100)
+			want = binary.LittleEndian.AppendUint32(want, kmTagOsPatchlevel)
+			want = binary.LittleEndian.AppendUint32(want, 0x031710)
+			want = binary.LittleEndian.AppendUint32(want, kmTagVendorPatchlevel)
+			want = binary.LittleEndian.AppendUint32(want, 0x013502450)
+			want = binary.LittleEndian.AppendUint32(want, kmTagBootPatchlevel)
+			want = binary.LittleEndian.AppendUint32(want, bootPatchlevel)
+			want = binary.LittleEndian.AppendUint32(want, kmTagAlgorithm)
+			want = binary.LittleEndian.AppendUint32(want, kmAlgEc)
+			want = binary.LittleEndian.AppendUint32(want, kmTagKeySize)
+			want = binary.LittleEndian.AppendUint32(want, 256)
+			if isTi50 {
+				want = binary.LittleEndian.AppendUint32(want, kmTagEcCurve)
+				want = binary.LittleEndian.AppendUint32(want, kmEcCurveP256)
+			}
+			want = binary.LittleEndian.AppendUint32(want, kmTagPurpose)
+			want = binary.LittleEndian.AppendUint32(want, kmPurposeSign)
+			want = binary.LittleEndian.AppendUint32(want, kmTagDigest)
+			want = binary.LittleEndian.AppendUint32(want, kmDigestSha2256)
+			want = binary.LittleEndian.AppendUint32(want, kmTagDigest)
+			want = binary.LittleEndian.AppendUint32(want, kmDigestSha2512)
+			want = binary.LittleEndian.AppendUint32(want, kmTagNoAuthRequired)
+			return want
+		}
+		want := wantTags(0x01350245)
+		// Newer Ti50 does not take BOOT_PATCHLEVEL from SetHalBootInfo and
+		// reports 0.
+		// TODO(b/510050655): expect only 0 for Ti50 once this test no longer
+		// needs to run against Ti50 firmware without that change.
+		if !bytes.Equal(hwTags, want) && !(isTi50 && bytes.Equal(hwTags, wantTags(0))) {
 			err = errors.Errorf("Wrong HW tags: want %x", want)
 			return
 		}

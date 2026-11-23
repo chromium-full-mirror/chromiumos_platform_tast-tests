@@ -29,6 +29,9 @@ type gscStrongboxParams struct {
 	// "locked"; the GSC raises the claim to "unlocked" when its own state
 	// does not allow "locked".
 	bootloaderStates []string
+	// gsc selects the GSC-specific Strongbox request layout and response
+	// expectations.
+	gsc utils.StrongboxGSC
 }
 
 func init() {
@@ -48,7 +51,10 @@ func init() {
 			ExtraAttr: []string{"gsc_image_ti50", "gsc_h1_shield"},
 			// Cr50 derives the bootloader state from the CCD state only,
 			// and CCD is locked when the CSR is generated.
-			Val: gscStrongboxParams{bootloaderStates: []string{"locked"}},
+			Val: gscStrongboxParams{
+				bootloaderStates: []string{"locked"},
+				gsc:              utils.StrongboxCr50,
+			},
 		}, {
 			Name:      "ti50a",
 			Fixture:   fixture.GSCOpenCCDTi50a,
@@ -60,7 +66,10 @@ func init() {
 			// "locked".
 			// TODO(b/589792770): expect only "unlocked" once this test no
 			// longer needs to run against Ti50 firmware without that change.
-			Val: gscStrongboxParams{bootloaderStates: []string{"unlocked", "locked"}},
+			Val: gscStrongboxParams{
+				bootloaderStates: []string{"unlocked", "locked"},
+				gsc:              utils.StrongboxTi50,
+			},
 		}},
 	})
 }
@@ -195,7 +204,7 @@ func strongboxRPCGenerateCertificate(ctx context.Context, s *testing.State, tpm 
 }
 
 func generateAndTestKey(ctx context.Context, s *testing.State, tpm *utils.TpmHelper, attestKey []byte, attestPubKey *ecdsa.PublicKey, label string) {
-	blob, cert, err := utils.StrongboxGenerateKey(ctx, tpm, attestKey)
+	blob, cert, err := utils.StrongboxGenerateKey(ctx, tpm, s.Param().(gscStrongboxParams).gsc, attestKey)
 	if err != nil {
 		s.Fatal("Failed GenerateKey: ", err)
 	}
