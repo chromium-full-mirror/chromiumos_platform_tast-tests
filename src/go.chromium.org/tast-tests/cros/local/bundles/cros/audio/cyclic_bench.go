@@ -47,6 +47,15 @@ const (
 	noCPU0 affinity = "no_cpu_0"
 )
 
+type rpsMode string
+
+const (
+	// rpsOff leaves kernel default RPS settings unchanged.
+	rpsOff rpsMode = ""
+	// rpsBigCore steers eth* RX packet processing onto non-efficient (big) CPUs.
+	rpsBigCore rpsMode = "big_core"
+)
+
 type schedConfig struct {
 	Policy   schedPolicy // the schedule policy.
 	Priority int         // Priority of the process. If `Policy` is real time, `Priority` is real time priority. If `Policy` is CFS, `Priority` specify the nice value.
@@ -65,7 +74,7 @@ type cyclicTestParameters struct {
 	ShouldFail             bool          // Whether the test should fail based on the threshold. This should only be true for tests that simulate actual CRAS specs to prevent noise.
 	UI                     bool          // Test with UI running or not.
 	Tracer                 bool          // Test with ftrace running or not.
-	RPS                    bool          // Test with Receive Packet Steering (RPS) enabled across all CPUs.
+	RPS                    rpsMode       // Receive Packet Steering (RPS) CPU map mode.
 }
 
 const (
@@ -451,7 +460,7 @@ func init() {
 				},
 			},
 			{
-				Name:      "rr12_1thread_10ms_rps",
+				Name:      "rr12_1thread_10ms_rps_big_core",
 				ExtraAttr: []string{"group:crosbolt", "crosbolt_perbuild"},
 				Timeout:   15 * time.Minute,
 				Val: cyclicTestParameters{
@@ -467,7 +476,7 @@ func init() {
 					MaxLatencyThresholdCBX: defaultMaxLatencyThresholdCBX,
 					StressConfig:           nil,
 					UI:                     true,
-					RPS:                    true,
+					RPS:                    rpsBigCore,
 				},
 			},
 		},
@@ -484,28 +493,114 @@ type cpuConfigEntry struct {
 	value string
 }
 
-// enableRPS enables Receive Packet Steering (RPS) across all CPUs on eth*
-// interfaces using /proc/irq/default_smp_affinity and returns a cleanup
-// function that restores original values.
-func enableRPS(ctx context.Context) (func() error, error) {
-	// Read /proc/irq/default_smp_affinity for a kernel-formatted all-CPU hex
-	// bitmap compatible with rps_cpus (ChromeOS does not set irqaffinity=).
-	maskBytes, err := os.ReadFile("/proc/irq/default_smp_affinity")
+const (
+	resourcedAllCPUsPath       = "/sys/fs/cgroup/cpuset/resourced/all/cpus"
+	resourcedEfficientCPUsPath = "/sys/fs/cgroup/cpuset/resourced/efficient/cpus"
+)
+
+// readCPUSet parses a kernel cpuset list file (e.g. "0-5,7") into a CPU ID set.
+func readCPUSet(path string) (map[int]bool, error) {
+	b, err := os.ReadFile(path)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to read /proc/irq/default_smp_affinity")
+		return nil, errors.Wrapf(err, "failed to read %s", path)
 	}
-	mask := strings.TrimSpace(string(maskBytes))
-	if mask == "" {
-		return nil, errors.New("empty /proc/irq/default_smp_affinity")
+	cpus := make(map[int]bool)
+	for _, part := range strings.Split(strings.TrimSpace(string(b)), ",") {
+		if part == "" {
+			continue
+		}
+		lowStr, highStr, isRange := strings.Cut(part, "-")
+		low, err := strconv.Atoi(lowStr)
+		if err != nil || low < 0 {
+			return nil, errors.Errorf("invalid CPU %q in %s", part, path)
+		}
+		high := low
+		if isRange {
+			if high, err = strconv.Atoi(highStr); err != nil || high < low {
+				return nil, errors.Errorf("invalid range %q in %s", part, path)
+			}
+		}
+		for cpu := low; cpu <= high; cpu++ {
+			cpus[cpu] = true
+		}
+	}
+	return cpus, nil
+}
+
+// bigCoreRPSMask computes the comma-separated 32-bit hex cpumask for
+// resourced's non-efficient CPUs (resourced/all minus resourced/efficient,
+// which also reflects CPPC/ITMT boost tiers on x86_64), or "" if none exist.
+func bigCoreRPSMask() (string, error) {
+	allCPUs, err := readCPUSet(resourcedAllCPUsPath)
+	if err != nil {
+		return "", err
+	}
+	if len(allCPUs) == 0 {
+		return "", errors.Errorf("empty cpuset in %s", resourcedAllCPUsPath)
+	}
+	effCPUs, err := readCPUSet(resourcedEfficientCPUsPath)
+	if err != nil {
+		return "", err
+	}
+	if len(effCPUs) == 0 {
+		return "", errors.Errorf("empty cpuset in %s", resourcedEfficientCPUsPath)
+	}
+
+	maxCPU := -1
+	for cpu := range allCPUs {
+		if !effCPUs[cpu] && cpu > maxCPU {
+			maxCPU = cpu
+		}
+	}
+	if maxCPU < 0 {
+		return "", nil
+	}
+
+	words := make([]uint32, maxCPU/32+1)
+	for cpu := range allCPUs {
+		if !effCPUs[cpu] {
+			words[cpu/32] |= 1 << (cpu % 32)
+		}
+	}
+	var b strings.Builder
+	for i := len(words) - 1; i >= 0; i-- {
+		if i == len(words)-1 {
+			fmt.Fprintf(&b, "%x", words[i])
+		} else {
+			fmt.Fprintf(&b, ",%08x", words[i])
+		}
+	}
+	return b.String(), nil
+}
+
+// enableRPS configures Receive Packet Steering (RPS) on eth* interfaces
+// according to mode and returns a cleanup function that restores original
+// values. A non-empty skipReason indicates the benchmark should be skipped
+// (e.g. when resourced exposes no non-efficient CPUs or no eth* RX queues exist).
+func enableRPS(ctx context.Context, mode rpsMode) (undo func() error, skipReason string, err error) {
+	noop := func() error { return nil }
+	var mask string
+	switch mode {
+	case rpsOff:
+		return noop, "", nil
+	case rpsBigCore:
+		mask, err = bigCoreRPSMask()
+		if err != nil {
+			return nil, "", err
+		}
+		if mask == "" {
+			return noop, fmt.Sprintf("no non-efficient CPUs in resourced cpusets for RPS mode %q", mode), nil
+		}
+	default:
+		return nil, "", errors.Errorf("unsupported RPS mode %q", mode)
 	}
 
 	paths, err := filepath.Glob("/sys/class/net/eth[0-9]*/queues/rx-*/rps_cpus")
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to glob eth* rps_cpus paths")
+		return nil, "", errors.Wrap(err, "failed to glob eth* rps_cpus paths")
 	}
 	if len(paths) == 0 {
-		testing.ContextLog(ctx, "No eth* RX queues found; skipping RPS configuration")
-		return func() error { return nil }, nil
+		return noop, "no eth* RX queues found for RPS configuration", nil
 	}
 
 	optimizedConfig := make([]cpuConfigEntry, 0, len(paths))
@@ -517,14 +612,14 @@ func enableRPS(ctx context.Context) (func() error, error) {
 	}
 
 	origConfig, err := applyConfig(ctx, optimizedConfig)
-	undo := func() error {
+	undo = func() error {
 		return restoreConfig(origConfig)
 	}
 	if err != nil {
 		_ = undo()
-		return nil, err
+		return nil, "", err
 	}
-	return undo, nil
+	return undo, "", nil
 }
 
 // applyConfig writes each sysfs entry in order and returns the prior values in
@@ -567,6 +662,19 @@ func CyclicBench(ctx context.Context, s *testing.State) {
 	defer cancel()
 
 	param := s.Param().(cyclicTestParameters)
+	restoreRPS, skipReason, err := enableRPS(ctx, param.RPS)
+	if err != nil {
+		s.Fatal("Failed to enable RPS: ", err)
+	}
+	if skipReason != "" {
+		s.Log("Skipping benchmark: ", skipReason)
+		return
+	}
+	defer func() {
+		if err := restoreRPS(); err != nil {
+			s.Error("Failed to restore RPS to original values: ", err)
+		}
+	}()
 	if param.UI {
 		chrome, err := chrome.New(
 			ctx,
@@ -618,17 +726,6 @@ func CyclicBench(ctx context.Context, s *testing.State) {
 			"--stress_policy="+param.StressConfig.Policy.String(),
 			"--stress_priority="+strconv.Itoa(param.StressConfig.Priority),
 			"--workers="+strconv.Itoa(defaultStressWorker))
-	}
-	if param.RPS {
-		restoreRPS, err := enableRPS(ctx)
-		if err != nil {
-			s.Fatal("Failed to enable RPS: ", err)
-		}
-		defer func() {
-			if err := restoreRPS(); err != nil {
-				s.Error("Failed to restore RPS to original values: ", err)
-			}
-		}()
 	}
 
 	testing.ContextLog(ctx, "Sleep 60 seconds")
