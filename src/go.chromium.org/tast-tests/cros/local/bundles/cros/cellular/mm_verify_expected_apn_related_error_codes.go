@@ -38,6 +38,8 @@ func init() {
 		BugComponent:   "b:167157", // ChromeOS > Platform > Connectivity > Cellular
 		Attr:           []string{"group:cellular", "cellular_amari_callbox", "group:release-health", "release-health_cellular"},
 		Fixture:        "cellularModemManager",
+		// The default 2 minutes for the test body plus 30 seconds reserved for cleanup.
+		Timeout: 2*time.Minute + 30*time.Second,
 		Params: []testing.Param{{
 			Name:      "ip",
 			Val:       verifyExpectedApnRelatedErrorCodesTestParam{ipErrors},
@@ -79,14 +81,20 @@ func MMVerifyExpectedApnRelatedErrorCodes(ctx context.Context, s *testing.State)
 		s.Fatal("Modem not registered: ", err)
 	}
 
-	// Shorten deadline to leave time for cleanup.
+	// Shorten deadline to leave time for cleanup, even if the test times out.
 	clearCtx := ctx
-	ctx, cancel := ctxutil.Shorten(ctx, 1*time.Second)
+	ctx, cancel := ctxutil.Shorten(ctx, 30*time.Second)
 	defer func(ctx context.Context) {
 		if err := modem.DisconnectAll(ctx); err != nil {
 			testing.ContextLog(ctx, "Modem disconnect failed with: ", err)
 		}
-		modem.DeleteAllBearers(ctx, modem)
+		if err := modem.DeleteAllBearers(ctx, modem); err != nil {
+			testing.ContextLog(ctx, "Failed to delete bearers: ", err)
+		}
+		// The attach APN is stored in the modem, so restore the default one.
+		if err := modem.SetInitialEpsBearerSettings(ctx, map[string]interface{}{apn: "", apnType: mmconst.BearerAPNTypeInitial}); err != nil {
+			testing.ContextLog(ctx, "Failed to clear the initial EPS bearer settings: ", err)
+		}
 	}(clearCtx)
 	defer cancel()
 

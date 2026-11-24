@@ -67,9 +67,10 @@ func ShillCustomApn(ctx context.Context, s *testing.State) {
 	if err != nil {
 		s.Fatalf("Failed to get device variant: %s", err)
 	}
-	// Shorten deadline to leave time for cleanup.
+	// Shorten deadline to leave time for cleanup, so the "wrong_attach" attach
+	// APN set below and the custom APN list are cleared even if the test times out.
 	clearAttachCtx := ctx
-	ctx, cancel := ctxutil.Shorten(ctx, 2*time.Second)
+	ctx, cancel := ctxutil.Shorten(ctx, 30*time.Second)
 	defer func(ctx context.Context) {
 		if err := modem.SetInitialEpsBearerSettings(ctx, map[string]interface{}{"apn": ""}); err != nil {
 			testing.ContextLog(ctx, "Failed to clear the initial EPS bearer settings: ", err)

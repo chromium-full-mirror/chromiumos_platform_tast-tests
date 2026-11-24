@@ -27,6 +27,8 @@ func init() {
 		BugComponent:   "b:167157", // ChromeOS > Platform > Connectivity > Cellular
 		Attr:           []string{"group:cellular", "cellular_amari_callbox", "group:release-health", "release-health_cellular"},
 		Fixture:        "cellularModemManager",
+		// The default 2 minutes for the test body plus 30 seconds reserved for cleanup.
+		Timeout: 2*time.Minute + 30*time.Second,
 	})
 }
 
@@ -52,20 +54,32 @@ func MMMultiApn(ctx context.Context, s *testing.State) {
 		s.Fatal("Cannot find known APNs: ", err)
 	}
 
-	// Shorten deadline to leave time for cleanup.
-	clearAttachCtx := ctx
-	ctx, cancel := ctxutil.Shorten(ctx, 1*time.Second)
+	// Shorten deadline to leave time for cleanup. Disconnecting up to
+	// MaxActiveMultiplexedBearers bearers and restarting ModemManager can take
+	// several seconds, so reserve enough time for it even if the test times out.
+	cleanupCtx := ctx
+	ctx, cancel := ctxutil.Shorten(ctx, 30*time.Second)
 	defer func(ctx context.Context) {
 		s.Log("Disconnect")
 		if err := modem.DisconnectAll(ctx); err != nil {
 			testing.ContextLog(ctx, "Modem disconnect failed with: ", err)
+		}
+		if err := modem.DeleteAllBearers(ctx, modem); err != nil {
+			testing.ContextLog(ctx, "Failed to delete bearers: ", err)
+		}
+		// The attach APN is stored in the modem, so restore the default one.
+		if err := modem.SetInitialEpsBearerSettings(ctx, map[string]interface{}{mmconst.BearerPropertyApn: ""}); err != nil {
+			testing.ContextLog(ctx, "Failed to clear the initial EPS bearer settings: ", err)
 		}
 		// Restart ModemManager, since te multiplex feature is still experimental in ChromeOS.
 		testing.ContextLogf(ctx, "Restarting : %q", modemmanager.JobName)
 		if err := upstart.RestartJob(ctx, modemmanager.JobName); err != nil {
 			testing.ContextLogf(ctx, "Failed to restart job: %q, %s", modemmanager.JobName, err)
 		}
-	}(clearAttachCtx)
+		if _, err := modemmanager.NewModem(ctx); err != nil {
+			testing.ContextLog(ctx, "Modem not exported after restarting ModemManager: ", err)
+		}
+	}(cleanupCtx)
 	defer cancel()
 
 	maxActiveBearers, err := modem.GetMaxActiveMultiplexedBearers(ctx, modem)
