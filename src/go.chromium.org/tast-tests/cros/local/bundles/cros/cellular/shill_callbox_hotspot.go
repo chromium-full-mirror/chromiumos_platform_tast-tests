@@ -13,6 +13,7 @@ import (
 	"go.chromium.org/tast-tests/cros/common/shillconst"
 	"go.chromium.org/tast-tests/cros/local/cellular"
 	"go.chromium.org/tast-tests/cros/local/modemmanager"
+	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/testing"
 	"go.chromium.org/tast/core/testing/hwdep"
 )
@@ -100,7 +101,8 @@ func init() {
 			}},
 		Fixture:      "cellularNoUIResetShillProfileOnPostTest",
 		HardwareDeps: hwdep.D(hwdep.WifiSAP()),
-		Timeout:      2 * time.Minute,
+		// 2 minutes for the test body plus 30 seconds reserved for cleanup.
+		Timeout: 2*time.Minute + 30*time.Second,
 	})
 }
 
@@ -172,13 +174,36 @@ func ShillCallboxHotspot(ctx context.Context, s *testing.State) {
 
 	helper := s.FixtValue().(*cellular.FixtData).Helper
 
+	// Shorten deadline to leave time for cleanup, even if the test times out.
+	cleanupCtx := ctx
+	ctx, cancel := ctxutil.Shorten(ctx, 30*time.Second)
+	defer cancel()
+
+	// Shill programs the attach APN from the MODB override into the modem,
+	// where it persists across shill restarts, so restore the default attach
+	// APN on exit. This is deferred before the override cleanup so that it
+	// runs after the override is removed.
+	defer func(ctx context.Context) {
+		modem, err := modemmanager.NewModem(ctx)
+		if err != nil {
+			testing.ContextLog(ctx, "Failed to create modem to clear the initial EPS bearer settings: ", err)
+			return
+		}
+		if err := modem.SetInitialEpsBearerSettings(ctx, map[string]interface{}{mmconst.BearerPropertyApn: ""}); err != nil {
+			testing.ContextLog(ctx, "Failed to clear the initial EPS bearer settings: ", err)
+		}
+	}(cleanupCtx)
+
 	deferCleanUp, err := cellular.SetServiceProvidersExclusiveOverride(ctx, s.DataPath(modbOverrideProto))
 	if err != nil {
 		s.Fatal("Failed to set service providers override: ", err)
 	}
 	defer deferCleanUp()
 
-	deferCleanUpResetShill, errs := helper.ResetShillAndAddFakeUserProfile(ctx)
+	// The returned cleanup function removes the fake user profile with the
+	// context passed here, so pass cleanupCtx to make sure the profile is
+	// removed even if the test times out.
+	deferCleanUpResetShill, errs := helper.ResetShillAndAddFakeUserProfile(cleanupCtx)
 	if errs != nil {
 		s.Fatal("Failed to reset shill: ", errs)
 	}
@@ -196,6 +221,11 @@ func ShillCallboxHotspot(ctx context.Context, s *testing.State) {
 	if err := helper.Manager.SetExperimentalTetheringFunctionality(ctx, true); err != nil {
 		s.Fatal("Unable to set ExperimentalTetheringFunctionality: ", err)
 	}
+	defer func(ctx context.Context) {
+		if err := helper.Manager.SetExperimentalTetheringFunctionality(ctx, false); err != nil {
+			testing.ContextLog(ctx, "Failed to reset ExperimentalTetheringFunctionality: ", err)
+		}
+	}(cleanupCtx)
 
 	testing.ContextLog(ctx, "Configure tethering")
 	if err := helper.Manager.ConfigureTethering(ctx, serviceProps); err != nil {
@@ -206,6 +236,13 @@ func ShillCallboxHotspot(ctx context.Context, s *testing.State) {
 	if err := helper.Manager.EnableTethering(ctx); err != nil {
 		s.Fatal("Failed to enable tethering: ", err)
 	}
+	// Make sure tethering doesn't stay enabled if the test fails before
+	// disabling it. Disabling it again after the test did is harmless.
+	defer func(ctx context.Context) {
+		if err := helper.Manager.DisableTethering(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to disable tethering: ", err)
+		}
+	}(cleanupCtx)
 
 	testing.ContextLog(ctx, "Wait for tethering enabled")
 	if _, err := helper.Manager.WaitForTetheringState(ctx, shillconst.TetheringStateActive); err != nil {

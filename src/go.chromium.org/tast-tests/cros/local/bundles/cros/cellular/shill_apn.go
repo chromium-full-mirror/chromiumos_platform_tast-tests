@@ -9,9 +9,12 @@ import (
 	"strings"
 	"time"
 
+	"go.chromium.org/tast-tests/cros/common/mmconst"
 	"go.chromium.org/tast-tests/cros/common/shillconst"
 	"go.chromium.org/tast-tests/cros/common/testexec"
 	"go.chromium.org/tast-tests/cros/local/cellular"
+	"go.chromium.org/tast-tests/cros/local/modemmanager"
+	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/testing"
 	"go.chromium.org/tast/core/testing/cellularconst"
@@ -88,7 +91,8 @@ func init() {
 			ExtraData: []string{"callbox_default_attach_different_connect_apn_ipv4v6.pbf"},
 		}},
 		Fixture: "cellularResetShillProfileOnPostTest.ehide",
-		Timeout: 2 * time.Minute,
+		// 2 minutes for the test body plus 30 seconds reserved for cleanup.
+		Timeout: 2*time.Minute + 30*time.Second,
 	})
 }
 
@@ -109,6 +113,26 @@ func ShillApn(ctx context.Context, s *testing.State) {
 	}
 
 	helper := s.FixtValue().(*cellular.FixtData).Helper
+
+	// Shorten deadline to leave time for cleanup, even if the test times out.
+	cleanupCtx := ctx
+	ctx, cancel := ctxutil.Shorten(ctx, 30*time.Second)
+	defer cancel()
+
+	// Shill programs the attach APN from the MODB override into the modem,
+	// where it persists across shill restarts, so restore the default attach
+	// APN on exit. This is deferred before the override cleanup so that it
+	// runs after the override is removed.
+	defer func(ctx context.Context) {
+		modem, err := modemmanager.NewModem(ctx)
+		if err != nil {
+			testing.ContextLog(ctx, "Failed to create modem to clear the initial EPS bearer settings: ", err)
+			return
+		}
+		if err := modem.SetInitialEpsBearerSettings(ctx, map[string]interface{}{mmconst.BearerPropertyApn: ""}); err != nil {
+			testing.ContextLog(ctx, "Failed to clear the initial EPS bearer settings: ", err)
+		}
+	}(cleanupCtx)
 
 	deferCleanUp, err := cellular.SetServiceProvidersExclusiveOverride(ctx, s.DataPath(modbOverrideProto))
 	if err != nil {
