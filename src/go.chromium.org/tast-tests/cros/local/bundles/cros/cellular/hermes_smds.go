@@ -21,17 +21,32 @@ func init() {
 		Desc:         "Perform SMDS eSIM operations on test eSIM",
 		Contacts:     []string{"chromeos-cellular-team@google.com", "srikanthkumar@google.com"},
 		BugComponent: "b:167157", // ChromeOS > Platform > Connectivity > Cellular
-		Attr:         []string{"group:cellular", "cellular_sim_test_esim", "group:release-health", "release-health_cellular"},
-		Fixture:      "cellularTestESIM",
+		Attr:         []string{"group:cellular", "cellular_sim_test_esim"},
 		Timeout:      5 * time.Minute,
 		Params: []testing.Param{{
 			// Calls Hermes.Euicc.RefreshSmdxProfiles and ensures non-empty activation codes.
-			Name: "refresh",
-			Val:  "",
+			Name:      "refresh",
+			Val:       "",
+			Fixture:   "cellularTestESIM",
+			ExtraAttr: []string{"group:release-health", "release-health_cellular"},
 		}, {
 			// Calls Hermes.Euicc.RefreshSmdxProfiles then installs and uninstalls the profiles.
-			Name: "install",
-			Val:  "install",
+			Name:      "install",
+			Val:       "install",
+			Fixture:   "cellularTestESIM",
+			ExtraAttr: []string{"group:release-health", "release-health_cellular"},
+		}, {
+			// Calls Hermes.Euicc.RefreshSmdxProfiles with Hermes SGP.22 v2.5 enabled.
+			Name:      "refresh_sgp22_v25",
+			Val:       "",
+			Fixture:   "cellularTestESIMSgp22V25",
+			ExtraAttr: []string{"cellular_unstable"},
+		}, {
+			// Calls Hermes.Euicc.RefreshSmdxProfiles then installs and uninstalls with Hermes SGP.22 v2.5 enabled.
+			Name:      "install_sgp22_v25",
+			Val:       "install",
+			Fixture:   "cellularTestESIMSgp22V25",
+			ExtraAttr: []string{"cellular_unstable"},
 		}},
 	})
 }

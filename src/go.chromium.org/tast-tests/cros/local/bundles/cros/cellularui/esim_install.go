@@ -28,9 +28,16 @@ func init() {
 		BugComponent:   "b:1131774", // ChromeOS > Software > Fundamentals > Device Enablement > Connectivity > Cellular
 		LifeCycleStage: testing.LifeCycleOwnerMonitored,
 		SoftwareDeps:   []string{"chrome"},
-		Attr:           []string{"group:cellular", "cellular_sim_test_esim", "group:release-health", "release-health_cellular"},
-		Fixture:        "cellularTestESIM",
+		Attr:           []string{"group:cellular", "cellular_sim_test_esim"},
 		Timeout:        9 * time.Minute,
+		Params: []testing.Param{{
+			Fixture:   "cellularTestESIM",
+			ExtraAttr: []string{"group:release-health", "release-health_cellular"},
+		}, {
+			Name:      "sgp22_v25",
+			Fixture:   "cellularTestESIMSgp22V25",
+			ExtraAttr: []string{"cellular_unstable"},
+		}},
 	})
 }
 

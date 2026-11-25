@@ -35,8 +35,14 @@ func init() {
 		LifeCycleStage: testing.LifeCycleOwnerMonitored,
 		Attr:           []string{"group:cellular", "cellular_sim_test_esim"},
 		SoftwareDeps:   []string{"chrome"},
-		Fixture:        "cellularTestESIM",
 		Timeout:        9 * time.Minute,
+		Params: []testing.Param{{
+			Fixture: "cellularTestESIM",
+		}, {
+			Name:      "sgp22_v25",
+			Fixture:   "cellularTestESIMSgp22V25",
+			ExtraAttr: []string{"cellular_unstable"},
+		}},
 	})
 }
 
