@@ -223,32 +223,30 @@ func ECCrash(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to update EC crash file cache after test: ", err)
 	}
 
+	// Verify that the parsed EC crash does not contain WARNING/ERROR lines.
+	failureRegexp := regexp.MustCompile(`^(ERROR|WARNING):.*$`)
 	for _, match := range res.Matches {
-		b, err := linuxssh.ReadFile(ctx, d.Conn(), match.Files[0])
-		if err != nil {
-			s.Error("Failed to read crash file: ", match.Files[0])
-			continue
-		}
-
-		// Verify crash files are not empty
-		if len(b) == 0 {
-			s.Errorf("Crash file %s is empty", match.Files[0])
-		}
-
-		// Verify that parsed EC crash does not contain WARNING/ERROR
-		failureRegexp := regexp.MustCompile(`^(ERROR|WARNING):.*$`)
-		if strings.HasSuffix(match.Regex, ".eccrash") {
+		for _, file := range match.Files {
+			b, err := linuxssh.ReadFile(ctx, d.Conn(), file)
+			if err != nil {
+				s.Error("Failed to read crash file: ", file)
+				continue
+			}
+			if len(b) == 0 {
+				s.Errorf("Crash file %s is empty", file)
+			}
+			if !strings.HasSuffix(file, ".eccrash") {
+				continue
+			}
 			hasError := false
-			lines := strings.Split(string(b), "\n")
-			for _, line := range lines {
-				if err := failureRegexp.FindString(line); err != "" {
+			for _, line := range strings.Split(string(b), "\n") {
+				if failureRegexp.MatchString(line) {
 					hasError = true
-					s.Error("EC crash contains ", string(err))
+					s.Error("EC crash contains ", line)
 				}
 			}
-
 			if hasError {
-				localFile := filepath.Join(s.OutDir(), path.Base(match.Files[0]))
+				localFile := filepath.Join(s.OutDir(), path.Base(file))
 				if err := os.WriteFile(localFile, b, 0644); err != nil {
 					s.Log("Error writing local copy of the crash: ", err)
 				}
