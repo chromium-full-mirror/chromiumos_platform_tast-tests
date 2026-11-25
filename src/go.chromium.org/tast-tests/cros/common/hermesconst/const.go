@@ -81,6 +81,12 @@ const (
 	ProfileClassOperational  = 2
 )
 
+// Options for org.chromium.Hermes.Euicc.ResetMemory.
+const (
+	ResetMemoryDeleteOperationalProfiles     = 1
+	ResetMemoryDeleteFieldLoadedTestProfiles = 2
+)
+
 // Google SMDS Server address, passing an empty |root_smds| will use default lpa.ds.gsma.com.
 const (
 	RootSmdsAddress = "1$prod.smds.rsp.goog$"
