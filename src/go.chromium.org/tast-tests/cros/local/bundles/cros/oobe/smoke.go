@@ -69,9 +69,14 @@ func Smoke(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to restart updateengine daemon: ", err)
 	}
 
+	// Disable unified state determination so lab DUTs with Zero-Touch
+	// Enrollment or a bundled Chrome Enterprise Upgrade license in
+	// PSM/DMServer proceed to user-creation instead of redirecting to
+	// enterprise-enrollment during consumer OOBE.
 	cr, err := chrome.New(ctx,
 		chrome.FieldTrialConfig(s.Param().(chrome.FieldTrialConfigMode)),
-		chrome.NoLogin())
+		chrome.NoLogin(),
+		chrome.ExtraArgs("--enterprise-enable-state-determination=never"))
 	if err != nil {
 		s.Fatal("Failed to start Chrome: ", err)
 	}
