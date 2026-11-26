@@ -15,7 +15,6 @@ import (
 	"strconv"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -150,6 +149,9 @@ func TestToggleOffOnRestoresOnContextTimeout_b584002432(t *testing.T) {
 	controls := map[string]string{string(DutEthPwrEn): string(On)}
 	var setLog []string
 
+	toggleCtx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var call xmlCall
@@ -165,6 +167,12 @@ func TestToggleOffOnRestoresOnContextTimeout_b584002432(t *testing.T) {
 		case "set":
 			controls[call.Params[0]] = call.Params[1]
 			setLog = append(setLog, call.Params[0]+":"+call.Params[1])
+			if call.Params[0] == string(DutEthPwrEn) && call.Params[1] == string(Off) {
+				// Cancel after dut_eth_pwr_en:off is recorded so ToggleOffOn
+				// deterministically hits cancellation during its sleep rather than
+				// racing a wall-clock timeout against the initial XML-RPC call.
+				cancel()
+			}
 			fmt.Fprint(w, "<methodResponse><params><param><value><boolean>1</boolean></value></param></params></methodResponse>")
 		}
 	}))
@@ -185,11 +193,8 @@ func TestToggleOffOnRestoresOnContextTimeout_b584002432(t *testing.T) {
 	}
 	defer svo.Close(context.Background())
 
-	// Expire mid-sleep (30ms < ServoKeypressDelay=100ms) to reproduce b/584002432.
-	shortCtx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
-	defer cancel()
-	if err := svo.ToggleOffOn(shortCtx, DutEthPwrEn); err == nil {
-		t.Fatal("ToggleOffOn unexpectedly succeeded on expired context")
+	if err := svo.ToggleOffOn(toggleCtx, DutEthPwrEn); err == nil {
+		t.Fatal("ToggleOffOn unexpectedly succeeded on canceled context")
 	}
 
 	mu.Lock()
