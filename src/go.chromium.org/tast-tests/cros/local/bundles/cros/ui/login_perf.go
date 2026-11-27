@@ -143,6 +143,37 @@ var cmdlineVarMinSuccessfulRuns = testing.RegisterVarString(
 	"The number of minimum successful runs.",
 )
 
+// initialWebUIMetricConfigs returns InitialWebUI and browser startup paint UMA
+// histograms collected for the initial_webui_* variants.
+// TODO(b/458578081): Remove together with the initial_webui_* variants.
+func initialWebUIMetricConfigs() []cujrecorder.MetricConfig {
+	histograms := []string{
+		"InitialWebUI.Startup.SessionRestore.BrowserWindow.FirstPaint",
+		"InitialWebUI.Startup.SessionRestore.BrowserWindow.ShowRequestedToFirstPaint",
+		"InitialWebUI.Startup.SessionRestore.ReloadButton.FirstPaint",
+		"InitialWebUI.Startup.SessionRestore.ReloadButton.FirstContentfulPaint",
+		"InitialWebUI.Startup.SessionRestore.BrowserWindowToReloadButton.FirstPaintGap",
+		"InitialWebUI.NewWindow.AllSources.WithExistingWindow.BrowserWindow.FirstPaint.FromConstructor3",
+		"InitialWebUI.NewWindow.AllSources.WithExistingWindow.BrowserWindow.ShowRequestedToFirstPaint3",
+		"InitialWebUI.NewWindow.AllSources.WithExistingWindow.ReloadButton.FirstPaint.FromConstructor3",
+		"InitialWebUI.NewWindow.AllSources.WithExistingWindow.ReloadButton.FirstContentfulPaint.FromConstructor3",
+		"InitialWebUI.NewWindow.AllSources.WithExistingWindow.BrowserWindowToReloadButton.FirstPaintGap3",
+		"InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow.FirstPaint.FromConstructor3",
+		"InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindow.ShowRequestedToFirstPaint3",
+		"InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.ReloadButton.FirstPaint.FromConstructor3",
+		"InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.ReloadButton.FirstContentfulPaint.FromConstructor3",
+		"InitialWebUI.NewWindow.AllSources.WithoutExistingWindow.BrowserWindowToReloadButton.FirstPaintGap3",
+		"InitialWebUI.ReloadButton.BrowserPaintToReloadButtonPaint.SurfaceSyncEnabled",
+		"InitialWebUI.ReloadButton.BrowserPaintToReloadButtonPaint.SurfaceSyncDisabled",
+		"Startup.BrowserWindow.FirstPaint",
+	}
+	configs := make([]cujrecorder.MetricConfig, len(histograms))
+	for i, name := range histograms {
+		configs[i] = cujrecorder.NewCustomMetricConfig(name, "ms", perf.SmallerIsBetter)
+	}
+	return configs
+}
+
 // loginPerfTestParam is a set of parameters for the login perf test.
 // The baseline parameters are:
 //   - windows: 8
@@ -156,6 +187,7 @@ type loginPerfTestParam struct {
 	autoSessionRestore bool     // Whether to restore session automatically.
 	disabledFeatures   []string // Controls ash-chrome features to be disabled.
 	enabledFeatures    []string // Controls ash-chrome features to be enabled.
+	extraArgs          []string // Additional Chrome command-line arguments.
 }
 
 func init() {
@@ -187,6 +219,7 @@ func init() {
 				true,       // autoSessionRestore
 				[]string{}, // disabledFeatures
 				[]string{}, // enabledFeatures
+				nil,        // extraArgs
 			},
 		}, {
 			Name:      "noarc_2windows",
@@ -198,6 +231,7 @@ func init() {
 				true,       // autoSessionRestore
 				[]string{}, // disabledFeatures
 				[]string{}, // enabledFeatures
+				nil,        // extraArgs
 			},
 		}, {
 			Name:      "noarc",
@@ -209,6 +243,7 @@ func init() {
 				true,       // autoSessionRestore
 				[]string{}, // disabledFeatures
 				[]string{}, // enabledFeatures
+				nil,        // extraArgs
 			},
 		}, {
 			Name:              "2windows",
@@ -221,6 +256,7 @@ func init() {
 				true,       // autoSessionRestore
 				[]string{}, // disabledFeatures
 				[]string{}, // enabledFeatures
+				nil,        // extraArgs
 			},
 		}, {
 			Name:              "tablet",
@@ -233,6 +269,7 @@ func init() {
 				true,       // autoSessionRestore
 				[]string{}, // disabledFeatures
 				[]string{}, // enabledFeatures
+				nil,        // extraArgs
 			},
 		}, {
 			Name:              "manual_restore",
@@ -245,6 +282,7 @@ func init() {
 				false,      // autoSessionRestore
 				[]string{}, // disabledFeatures
 				[]string{}, // enabledFeatures
+				nil,        // extraArgs
 			},
 		}, {
 			// TODO(b/418724317): Remove from lab after BSM slows down login is fixed.
@@ -256,6 +294,7 @@ func init() {
 				true,       // autoSessionRestore
 				[]string{}, // disabledFeatures
 				[]string{"CrosBatterySaver", "CrosBatterySaverAlwaysOn"}, // enabledFeatures
+				nil, // extraArgs
 			},
 		}, {
 			// TODO(b/418724317): Remove from lab after BSM slows down login is fixed.
@@ -268,6 +307,7 @@ func init() {
 				true,       // autoSessionRestore
 				[]string{}, // disabledFeatures
 				[]string{"CrosBatterySaver", "CrosBatterySaverAlwaysOn"}, // enabledFeatures
+				nil, // extraArgs
 			},
 		}, {
 			// TODO(b/570204454): Remove the webui_omnibox_* variants once the
@@ -292,6 +332,7 @@ func init() {
 					cuj.OmniboxWebUIPopupShareAcrossWindowsFeature,
 				}, cuj.WebUIOmniboxOptimizationFeatures...), // disabledFeatures
 				[]string{}, // enabledFeatures
+				nil,        // extraArgs
 			},
 		}, {
 			Name:      "webui_omnibox_popup_enabled",
@@ -307,6 +348,7 @@ func init() {
 					cuj.OmniboxWebUIPopupShareAcrossWindowsFeature,
 				}, cuj.WebUIOmniboxOptimizationFeatures...), // disabledFeatures
 				[]string{cuj.WebUIOmniboxPopupFeature, cuj.WebUIOmniboxAimPopupFeature}, // enabledFeatures
+				nil, // extraArgs
 			},
 		}, {
 			Name:      "webui_omnibox_full_popup_enabled",
@@ -322,6 +364,7 @@ func init() {
 					cuj.OmniboxWebUIPopupShareAcrossWindowsFeature,
 				}, cuj.WebUIOmniboxOptimizationFeatures...), // disabledFeatures
 				[]string{cuj.WebUIOmniboxFullPopupFeature, cuj.WebUIOmniboxAimPopupFeature}, // enabledFeatures
+				nil, // extraArgs
 			},
 		}, {
 			Name:      "webui_omnibox_popup_optimized",
@@ -337,6 +380,7 @@ func init() {
 					cuj.OmniboxWebUIPopupShareAcrossWindowsFeature,
 				}, // disabledFeatures
 				append([]string{cuj.WebUIOmniboxPopupFeature, cuj.WebUIOmniboxAimPopupFeature}, cuj.WebUIOmniboxOptimizationFeatures...), // enabledFeatures
+				nil, // extraArgs
 			},
 		}, {
 			Name:      "webui_omnibox_full_popup_optimized",
@@ -352,6 +396,31 @@ func init() {
 					cuj.OmniboxWebUIPopupShareAcrossWindowsFeature,
 				}, // disabledFeatures
 				append([]string{cuj.WebUIOmniboxFullPopupFeature, cuj.WebUIOmniboxAimPopupFeature}, cuj.WebUIOmniboxOptimizationFeatures...), // enabledFeatures
+				nil, // extraArgs
+			},
+		}, {
+			// TODO(b/458578081): Remove the initial_webui_* variants once the
+			// InitialWebUI experiment is complete. Mirror noarc_2windows with
+			// InitialWebUI forced off/on while preserving ChromeOS defaults for
+			// Omnibox popup defer-creation and SkipIPCChannelPausingForNonGuests.
+			Name:      "initial_webui_disabled",
+			ExtraAttr: []string{"group:cuj", "cuj_loginperf"},
+			Val: loginPerfTestParam{
+				windows:            2,
+				arcMode:            noarc,
+				autoSessionRestore: true,
+				enabledFeatures:    []string{"OmniboxAimPopupDeferCreation", "OmniboxWebUIPopupDeferCreation"},
+				extraArgs:          []string{"--initial-webui-features=disabled"},
+			},
+		}, {
+			Name:      "initial_webui_enabled",
+			ExtraAttr: []string{"group:cuj", "cuj_loginperf"},
+			Val: loginPerfTestParam{
+				windows:            2,
+				arcMode:            noarc,
+				autoSessionRestore: true,
+				disabledFeatures:   []string{"SkipIPCChannelPausingForNonGuests"},
+				extraArgs:          []string{"--initial-webui-features=enabled"},
 			},
 		}},
 	})
@@ -380,6 +449,7 @@ func loginPerfStartToLoginScreen(
 		chrome.ExtraArgs("--disable-sync"),
 		chrome.DisableFeatures(param.disabledFeatures...),
 		chrome.EnableFeatures(param.enabledFeatures...),
+		chrome.ExtraArgs(param.extraArgs...),
 	}
 	// Disable the ARC deferring feature, which is enabled by default in production.
 	// Even though it can improve login performance, the behavior depends on ARC usage during sessions.
@@ -1200,11 +1270,17 @@ func measureLoginPerformance(
 	}
 	defer cujRecorder.Close(closeCtx)
 
-	for _, metricConfig := range [][]cujrecorder.MetricConfig{
+	metricConfigs := [][]cujrecorder.MetricConfig{
 		cujrecorder.AshCommonMetricConfigs(),
 		cujrecorder.BrowserCommonMetricConfigs(),
 		cujrecorder.AnyChromeCommonMetricConfigs(),
-	} {
+	}
+	if slices.ContainsFunc(param.extraArgs, func(arg string) bool {
+		return strings.HasPrefix(arg, "--initial-webui-features=")
+	}) {
+		metricConfigs = append(metricConfigs, initialWebUIMetricConfigs())
+	}
+	for _, metricConfig := range metricConfigs {
 		if err := cujRecorder.AddCollectedMetrics(metricConfig...); err != nil {
 			return cr, nil, nil, nil, errors.Wrap(err, "failed to add recorded metrics")
 		}
