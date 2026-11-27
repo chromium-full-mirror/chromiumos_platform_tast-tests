@@ -62,7 +62,7 @@ func init() {
 				chromeExtraArgs:          []string{"--disable-features=" + nativeBridgeExperimentFeature},
 			},
 			ExtraData:         []string{armExec},
-			ExtraSoftwareDeps: []string{"houdini"},
+			ExtraSoftwareDeps: []string{"houdini", "no_arc_64bit_only"},
 		}, {
 			Name: "houdini64",
 			Val: nativeBridgeConfig{
