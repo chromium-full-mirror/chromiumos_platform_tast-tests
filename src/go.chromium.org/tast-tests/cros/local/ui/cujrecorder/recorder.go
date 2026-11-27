@@ -391,7 +391,6 @@ type Recorder struct {
 	tpsTimeline        *perf.Timeline
 	powerTimeline      *perf.Timeline
 	memoryTimeline     *perf.Timeline
-	gpuDataSource      *perfSrc.GPUDataSource
 	frameDataTracker   *perfSrc.FrameDataTracker
 	zramInfoTracker    *perfSrc.ZramInfoTracker
 	batteryInfoTracker *perfSrc.BatteryInfoTracker
@@ -670,12 +669,6 @@ func NewRecorder(ctx context.Context, tconn *chrome.TestConn, cr *chrome.Chrome,
 		chromeosFlexTesting: strings.ToLower(chromeosFlexTesting.Value()) == "true",
 	}
 
-	// Perf and CUJ tests both include the TPS timeline, which requires the
-	// GPU data source.
-	if r.options.Mode == Perf || r.options.Mode == CUJ {
-		r.gpuDataSource = perfSrc.NewGPUDataSource(tconn)
-	}
-
 	if err := r.Reset(ctx); err != nil {
 		return nil, err
 	}
@@ -912,10 +905,6 @@ func (r *Recorder) Close(ctx context.Context) error {
 		}
 	}
 
-	if r.gpuDataSource != nil {
-		r.gpuDataSource.Close()
-	}
-
 	if r.frameDataTracker != nil {
 		if err := r.frameDataTracker.Close(ctx, r.tconn); err != nil {
 			testing.ContextLog(ctx, "Failed to close frame data tracker: ", err)
@@ -1114,7 +1103,6 @@ func (r *Recorder) startRecording(ctx context.Context) (runCtx context.Context, 
 			pm.NewCPUUsageSource("CPU", true /*reportCPUUsage*/),
 			perfSrc.NewThermalDataSource(),
 			perfSrc.NewThermalStateDataSource(true /*ignoreChargerType*/),
-			r.gpuDataSource,
 			perfSrc.NewMemoryDataSource("RAM.Absolute", "RAM.Diff.Absolute", "RAM"),
 		}, perf.Interval(r.options.CheckInterval), perf.Prefix(tpsMetricPrefix), perf.EnableGracePeriod(), perf.WithCustomStartTime(r.startedAtTm))
 		if err != nil {
