@@ -19,6 +19,8 @@ import (
 	"go.chromium.org/tast-tests/cros/services/cros/graphics"
 	pspb "go.chromium.org/tast-tests/cros/services/cros/policy"
 	"go.chromium.org/tast/core/ctxutil"
+	"go.chromium.org/tast/core/dut"
+	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/rpc"
 	"go.chromium.org/tast/core/ssh/linuxssh"
 	"go.chromium.org/tast/core/testing"
@@ -134,13 +136,52 @@ func init() {
 	})
 }
 
+type tapeDeprovisioner interface {
+	DeprovisionAndVerify(ctx context.Context, opt tape.DeprovisionOption) error
+	DeprovisionHelper(ctx context.Context, rpcClient *rpc.Client, orgUnitPath string) error
+}
+
 type tapeEnrolledFixt struct {
-	account   *fixture.TAPEAccountData
-	rpcClient *rpc.Client
+	account    *fixture.TAPEAccountData
+	rpcClient  *rpc.Client
+	deviceID   string
+	customerID string
+}
+
+// deprovision releases the enrolled device license in TAPE. When device and
+// customer IDs were cached during SetUp, it calls TAPE directly without
+// touching the DUT so a DUT crash or RPC outage cannot leak the license.
+// Otherwise it falls back to querying the DUT via rpcClient (dialing one if nil).
+func (e *tapeEnrolledFixt) deprovision(ctx context.Context, d *dut.DUT, rpcHint *testing.RPCHint, tapeClient tapeDeprovisioner, rpcClient *rpc.Client) error {
+	deviceID, customerID := e.deviceID, e.customerID
+	e.deviceID = ""
+	e.customerID = ""
+
+	if deviceID != "" && customerID != "" {
+		return tapeClient.DeprovisionAndVerify(ctx, tape.WithDeviceAndCustomerID(deviceID, customerID))
+	}
+
+	if err := ctx.Err(); err != nil {
+		return errors.Wrap(err, "context expired before DUT RPC fallback for deprovisioning")
+	}
+
+	if rpcClient == nil {
+		var err error
+		rpcClient, err = rpc.Dial(ctx, d, rpcHint)
+		if err != nil {
+			return errors.Wrap(err, "failed to connect to the RPC service on the DUT")
+		}
+		defer rpcClient.Close(ctx)
+	}
+
+	return tapeClient.DeprovisionHelper(ctx, rpcClient, e.account.OrgUnitPath)
 }
 
 func (e *tapeEnrolledFixt) SetUp(ctx context.Context, s *testing.FixtState) interface{} {
 	e.account = s.ParentValue().(*fixture.TAPEAccountData)
+	e.rpcClient = nil
+	e.deviceID = ""
+	e.customerID = ""
 
 	ok := false
 
@@ -174,8 +215,8 @@ func (e *tapeEnrolledFixt) SetUp(ctx context.Context, s *testing.FixtState) inte
 
 	defer func(ctx context.Context) {
 		if !ok {
-			if err := tapeClient.DeprovisionHelper(ctx, rpcClient, e.account.OrgUnitPath); err != nil {
-				s.Fatal("Failed to deprovision device: ", err)
+			if err := e.deprovision(ctx, s.DUT(), s.RPCHint(), tapeClient, rpcClient); err != nil {
+				s.Error("Failed to deprovision device: ", err)
 			}
 		}
 	}(cleanupCtx)
@@ -218,13 +259,23 @@ func (e *tapeEnrolledFixt) SetUp(ctx context.Context, s *testing.FixtState) inte
 		s.Fatal("Failed to enroll using Chrome: ", err)
 	}
 
+	// Cache device and customer IDs on the host right after enrollment succeeds
+	// so TearDown can still deprovision the license via TAPE even if the DUT
+	// becomes unreachable or RPC fails during a test.
+	if resp, err := policyClient.DeviceAndCustomerID(ctx, &empty.Empty{}); err != nil {
+		s.Log("Failed to cache device and customer IDs after enrollment: ", err)
+	} else {
+		e.deviceID = resp.DeviceID
+		e.customerID = resp.CustomerID
+	}
+
 	if _, err := policyClient.StopChrome(ctx, &empty.Empty{}); err != nil {
 		s.Fatal("Failed to stop Chrome: ", err)
 	}
 
 	e.rpcClient, err = rpc.Dial(ctx, s.DUT(), s.RPCHint())
 	if err != nil {
-		s.Error("Failed to connect to DUT: ", err)
+		s.Fatal("Failed to connect to DUT: ", err)
 	}
 
 	ok = true
@@ -244,6 +295,7 @@ func (e *tapeEnrolledFixt) TearDown(ctx context.Context, s *testing.FixtState) {
 
 	if e.rpcClient != nil {
 		e.rpcClient.Close(ctx)
+		e.rpcClient = nil
 	}
 
 	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)})
@@ -251,13 +303,7 @@ func (e *tapeEnrolledFixt) TearDown(ctx context.Context, s *testing.FixtState) {
 		s.Fatal("Failed to create tape client: ", err)
 	}
 
-	cl, err := rpc.Dial(ctx, s.DUT(), s.RPCHint())
-	if err != nil {
-		s.Fatal("Failed to connect to the RPC service on the DUT: ", err)
-	}
-	defer cl.Close(ctx)
-
-	if err := tapeClient.DeprovisionHelper(ctx, cl, e.account.OrgUnitPath); err != nil {
+	if err := e.deprovision(ctx, s.DUT(), s.RPCHint(), tapeClient, nil); err != nil {
 		s.Fatal("Failed to deprovision device: ", err)
 	}
 }
