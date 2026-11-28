@@ -420,7 +420,7 @@ func launchFilesAppWithDrive(ctx context.Context, tconn *chrome.TestConn) (files
 
 func launchFilesAppWithFormattedUsb(ctx context.Context, tconn *chrome.TestConn) (filesApp *filesapp.FilesApp, openTestedFileSystem, cancel func(ctx context.Context) error, err error) {
 	cleanupCtx := ctx
-	ctx, ctxCancel := ctxutil.Shorten(ctx, 5*time.Second)
+	ctx, ctxCancel := ctxutil.Shorten(ctx, 10*time.Second)
 	defer ctxCancel()
 
 	// Open the Files app to cleanup USB devices. Closed at relaunch or Chrome reset.
@@ -444,16 +444,23 @@ func launchFilesAppWithFormattedUsb(ctx context.Context, tconn *chrome.TestConn)
 	cleanupFunc := func(ctx context.Context) error {
 		defer cleanupVirtualUSBDevice(ctx)
 
+		// Reserve budget for cleanupVirtualUSBDevice so best-effort UI cleanup
+		// cannot starve kernel module teardown.
+		uiCleanupCtx, uiCancel := ctxutil.Shorten(ctx, 3*time.Second)
+		defer uiCancel()
+
 		// The cleanup is best-effort and uses a fresh FilesApp instance
 		// to avoid acting on a stale or closed window from the main test logic.
-		fa, err := filesapp.Launch(ctx, tconn)
+		fa, err := filesapp.Launch(uiCleanupCtx, tconn)
 		if err != nil {
 			testing.ContextLog(ctx, "Failed to launch FilesApp for cleanup, skipping UI cleanup: ", err)
 			return nil
 		}
-		defer fa.Close(ctx)
+		defer fa.Close(uiCleanupCtx)
 
-		if err := fa.EjectAll()(ctx); err != nil {
+		ejectCtx, ejectCancel := context.WithTimeout(uiCleanupCtx, 10*time.Second)
+		defer ejectCancel()
+		if err := fa.EjectAll()(ejectCtx); err != nil {
 			testing.ContextLog(ctx, "Failed to eject disks during cleanup: ", err)
 		}
 		return nil
@@ -464,7 +471,7 @@ func launchFilesAppWithFormattedUsb(ctx context.Context, tconn *chrome.TestConn)
 		}
 	}(cleanupCtx)
 
-	if err := filesApp.WithTimeout(5 * time.Second).OpenUSBDrive()(ctx); err != nil {
+	if err := filesApp.WithTimeout(30 * time.Second).OpenUSBDrive()(ctx); err != nil {
 		return nil, nil, nil, errors.Wrap(err, "failed to open unformatted USB drive")
 	}
 	if err := filesApp.FormatDevice()(ctx); err != nil {
@@ -523,7 +530,12 @@ func setupVirtualUSBDevice(ctx context.Context) error {
 
 // cleanupVirtualUSBDevice removes previously created virtual USB drive and the backing file.
 func cleanupVirtualUSBDevice(ctx context.Context) error {
-	testexec.CommandContext(ctx, "modprobe", "g_mass_storage", "-r").Run()
+	if err := testexec.CommandContext(ctx, "modprobe", "g_mass_storage", "-r").Run(testexec.DumpLogOnError); err != nil {
+		testing.ContextLog(ctx, "Failed to remove g_mass_storage module: ", err)
+	}
+	if err := testexec.CommandContext(ctx, "modprobe", "dummy_hcd", "-r").Run(testexec.DumpLogOnError); err != nil {
+		testing.ContextLog(ctx, "Failed to remove dummy_hcd module: ", err)
+	}
 
 	// The file could be absent, so ignoring IsNotExist errors.
 	if err := os.Remove("/tmp/backing_file"); err != nil && !os.IsNotExist(err) {

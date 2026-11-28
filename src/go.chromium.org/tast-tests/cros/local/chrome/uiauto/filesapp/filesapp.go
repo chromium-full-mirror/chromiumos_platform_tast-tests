@@ -837,18 +837,39 @@ func (f *FilesApp) ExpandOpenDropdown() uiauto.Action {
 	)
 }
 
-// EjectAll ejects all present USB Drives.
+// EjectAll ejects all present USB Drives and waits for them to unmount.
 func (f *FilesApp) EjectAll() uiauto.Action {
 	return func(ctx context.Context) error {
-		var steps []uiauto.Action
-		nodes, err := f.NodesInfo(ctx, nodewith.NameStartingWith("Eject").HasClass("root-eject").Role(role.Button))
+		ejectButton := nodewith.NameStartingWith("Eject").HasClass("root-eject").Role(role.Button)
+		nodes, err := f.NodesInfo(ctx, ejectButton)
 		if err != nil {
 			return err
 		}
-		for _, n := range nodes {
-			steps = append(steps, f.LeftClick(nodewith.Role(n.Role).ClassName(n.ClassName).Name(n.Name).First()))
+		// Click one eject button at a time and wait for the count to decrease so
+		// multiple drives sharing the same label (e.g. "Eject USB Drive") are each
+		// ejected cleanly and unmount finishes before returning.
+		for remaining := len(nodes); remaining > 0; {
+			if err := uiauto.Combine("click eject button",
+				f.ScrollToVisible(ejectButton.First()),
+				f.LeftClick(ejectButton.First()),
+			)(ctx); err != nil {
+				return errors.Wrap(err, "failed to click eject button")
+			}
+			if err := testing.Poll(ctx, func(ctx context.Context) error {
+				cur, err := f.NodesInfo(ctx, ejectButton)
+				if err != nil {
+					return err
+				}
+				if len(cur) >= remaining {
+					return errors.Errorf("still %d eject button(s) remaining", len(cur))
+				}
+				remaining = len(cur)
+				return nil
+			}, &testing.PollOptions{Timeout: 30 * time.Second, Interval: 200 * time.Millisecond}); err != nil {
+				return errors.Wrap(err, "failed to wait for ejected drive to disappear")
+			}
 		}
-		return uiauto.Combine("UnmountAll", steps...)(ctx)
+		return nil
 	}
 }
 
