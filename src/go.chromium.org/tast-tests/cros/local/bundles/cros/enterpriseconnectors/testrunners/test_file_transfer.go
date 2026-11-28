@@ -134,11 +134,13 @@ func TestFileTransfer(ctx context.Context, s *testing.State, cr *chrome.Chrome, 
 	defer closeFilesApp(cleanupCtx)
 
 	myFilesIsSource := true
+	destDirPath := filepath.Join("/media/removable", usbVolumeLabel)
 	testFileParams := helpers.GetTestFileParamsWithWarn()
 	if fileSystem == helpers.FileSystemTypeGDrive {
 		// Note: if myFilesIsSource == false, we expect files to already exist before the test.
 		// For gdrive, we use a shared drive that all test accounts can access.
 		myFilesIsSource = false
+		destDirPath = testDirPath
 		// For drive, malware files cannot be saved server-side (they are automatically deleted), so we don't test them.
 		testFileParams = helpers.WithoutMalwareFiles(testFileParams)
 	}
@@ -147,7 +149,7 @@ func TestFileTransfer(ctx context.Context, s *testing.State, cr *chrome.Chrome, 
 		if succeeded := s.Run(ctx, testFileParams.TestName, func(ctx context.Context, s *testing.State) {
 			subTestCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 			defer cancel()
-			testFileTransferForFile(subTestCtx, testFileParams, testParams, cr, s, testDirPath, tconn, filesApp, openTestedFileSystem, myFilesIsSource)
+			testFileTransferForFile(subTestCtx, testFileParams, testParams, cr, s, testDirPath, destDirPath, tconn, filesApp, openTestedFileSystem, myFilesIsSource)
 		}); !succeeded {
 			// Stop, if the subtest fails as it might have left the state unusable.
 			// It also prevents showing wrong errors on tastboard.
@@ -162,7 +164,7 @@ func testFileTransferForFile(
 	testParams helpers.TestParams,
 	cr *chrome.Chrome,
 	s *testing.State,
-	testDirPath string,
+	testDirPath, destDirPath string,
 	tconn *chrome.TestConn,
 	filesApp *filesapp.FilesApp,
 	openTestedFileSystem func(ctx context.Context) error,
@@ -235,6 +237,15 @@ func testFileTransferForFile(
 		s.Fatal("Failed to copy downloaded file to the clipboard: ", err)
 	}
 
+	// Ensure no leftover file exists in the destination directory on the
+	// filesystem before opening it. Checking via FilesApp UI right after
+	// OpenDir can match a stale DOM row from the source directory and cause
+	// DeleteFileOrFolder to time out on the now-empty destination directory.
+	destFilePath := filepath.Join(destDirPath, fileName)
+	if err := os.Remove(destFilePath); err != nil && !os.IsNotExist(err) {
+		s.Fatalf("Failed to remove existing destination file %s: %v", destFilePath, err)
+	}
+
 	// Open tested file system.
 	if myFilesIsSource {
 		if err := openTestedFileSystem(ctx); err != nil {
@@ -245,23 +256,21 @@ func testFileTransferForFile(
 			s.Fatal("Failed to open Downloads folder: ", err)
 		}
 	}
-	if err := filesApp.FileExists(fileName)(ctx); err == nil {
-		if err := filesApp.DeleteFileOrFolder(keyboard, fileName)(ctx); err != nil {
-			s.Fatal("Failed to delete file before pasting: ", err)
-		}
+	// Wait for any stale source-directory row for fileName to clear from the
+	// file list before pasting and checking transfer results.
+	if err := filesApp.WithTimeout(10 * time.Second).WaitUntilFileGone(fileName)(ctx); err != nil {
+		s.Fatalf("Failed to wait for %s to be absent in destination directory: %v", fileName, err)
 	}
 	if err := filesApp.PasteFileFromClipboard(keyboard)(ctx); err != nil {
 		s.Fatal("Failed to paste copied file: ", err)
 	}
 
 	// Delete potentially copied file.
-	defer func(ctx context.Context) {
-		if err := filesApp.FileExists(fileName)(ctx); err != nil {
-			testing.ContextLog(ctx, "No file exists, not deleting on cleanup, err: ", err)
-			return
+	defer func() {
+		if err := os.Remove(destFilePath); err != nil && !os.IsNotExist(err) {
+			testing.ContextLogf(cleanupCtx, "Failed to remove destination file %s on cleanup: %v", destFilePath, err)
 		}
-		filesApp.DeleteFileOrFolder(keyboard, fileName)(ctx)
-	}(cleanupCtx)
+	}()
 
 	// Verify: Verify copy of file, UI and scanning results.
 
@@ -466,7 +475,7 @@ func launchFilesAppWithFormattedUsb(ctx context.Context, tconn *chrome.TestConn)
 	success = true
 
 	filesAppOpenUSB := func(ctx context.Context) error {
-		if err := filesApp.OpenUSBDriveWithName("UNTITLED")(ctx); err != nil {
+		if err := filesApp.OpenUSBDriveWithName(usbVolumeLabel)(ctx); err != nil {
 			return errors.Wrap(err, "failed to open formatted USB drive")
 		}
 		return nil
@@ -482,6 +491,7 @@ const (
 	usbManufacturer = "Tast"
 	usbProduct      = "VirtualTestUSBDrive"
 	usbSerialNumber = "12345"
+	usbVolumeLabel  = "UNTITLED"
 )
 
 // setupVirtualUSBDevice creates a virtual USB drive.
