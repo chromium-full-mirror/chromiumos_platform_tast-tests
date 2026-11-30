@@ -30,7 +30,7 @@ func init() {
 		Desc:         "Measures tab open latency remotely to get stable results quickly",
 		BugComponent: "b:167279", // ChromeOS > Platform > baseOS > Performance
 		Contacts:     []string{"baseos-perf@google.com", "hikalium@google.com"},
-		Attr:         []string{"group:mainline", "informational"},
+		// Manual test only.
 		Data: []string{
 			"tab_open_latency_perf/manifest.json",
 			"tab_open_latency_perf/bench.js",
