@@ -97,7 +97,7 @@ func ModeReboot(ctx context.Context, s *testing.State) {
 // - The error value if the command didn't run, else nil.
 func checkPortsForTBTPartner(ctx context.Context, d *dut.DUT) (bool, error) {
 	for i := 0; i < maxTypeCPorts; i++ {
-		out, err := d.Conn().CommandContext(ctx, "ectool", "typecdiscovery", strconv.Itoa(i), "0").CombinedOutput()
+		out, err := d.Conn().CommandContext(ctx, "ectool", "typecdiscovery", strconv.Itoa(i), "sop").CombinedOutput()
 		if err != nil {
 			// If we get an invalid param error, that means there are no more ports left.
 			// In that case, we shouldn't return an error, but should return false.

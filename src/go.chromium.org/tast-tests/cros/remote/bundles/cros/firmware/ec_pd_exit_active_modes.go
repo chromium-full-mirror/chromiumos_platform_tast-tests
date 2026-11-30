@@ -124,7 +124,7 @@ func ecPDApDirectExitActiveModes(ctx context.Context, s *testing.State, h *firmw
 	// Exit all modes
 	portNumber := h.Servo.DUTPDPort()
 	dut := h.DUT
-	if err := dut.Conn().CommandContext(ctx, "ectool", "typeccontrol", strconv.Itoa(portNumber), "0").Run(); err != nil {
+	if err := dut.Conn().CommandContext(ctx, "ectool", "typeccontrol", strconv.Itoa(portNumber), "exitmodes").Run(); err != nil {
 		return errors.Wrap(err, "failed to run Alt Mode command")
 	}
 

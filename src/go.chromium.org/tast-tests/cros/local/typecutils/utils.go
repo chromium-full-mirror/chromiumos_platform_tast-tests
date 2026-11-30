@@ -150,7 +150,7 @@ func CheckTBTAndDP(ctx context.Context, tc *chrome.TestConn) error {
 // - The error value if the command didn't run, else nil.
 func CheckPortsForTBTPartner(ctx context.Context) (int, error) {
 	for i := 0; i < maxTypeCPorts; i++ {
-		out, err := testexec.CommandContext(ctx, "ectool", "typecdiscovery", strconv.Itoa(i), "0").CombinedOutput()
+		out, err := testexec.CommandContext(ctx, "ectool", "typecdiscovery", strconv.Itoa(i), "sop").CombinedOutput()
 		if err != nil {
 			// If we get an invalid param error, that means there are no more ports left.
 			// In that case, we shouldn't return an error, but should return false.
@@ -161,7 +161,7 @@ func CheckPortsForTBTPartner(ctx context.Context) (int, error) {
 				return -1, nil
 			}
 
-			return -1, errors.Wrapf(err, "failed to run 'ectool typecdiscovery %v 0' command ", strconv.Itoa(i))
+			return -1, errors.Wrapf(err, "failed to run 'ectool typecdiscovery %v sop' command ", strconv.Itoa(i))
 		}
 
 		// Look for a TBT SVID in the output. If one exists, return immediately.

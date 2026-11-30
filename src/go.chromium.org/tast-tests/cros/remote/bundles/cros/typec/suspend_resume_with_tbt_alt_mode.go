@@ -267,7 +267,7 @@ func SuspendResumeWithTBTAltMode(ctx context.Context, s *testing.State) {
 
 // exitAllMode function exits DUT from all mode(tbt alt or dp alt mode) and verifies it.
 func exitAllMode(ctx context.Context, typecPortNum string, dut *dut.DUT) error {
-	if err := dut.Conn().CommandContext(ctx, "ectool", "typeccontrol", typecPortNum, "0").Run(); err != nil {
+	if err := dut.Conn().CommandContext(ctx, "ectool", "typeccontrol", typecPortNum, "exitmodes").Run(); err != nil {
 		return errors.Wrap(err, "failed to run TBT Alt Mode command")
 	}
 	if err := testing.Poll(ctx, func(ctx context.Context) error {
@@ -293,7 +293,7 @@ func tbtAltMode(ctx context.Context, typecPortNum string, dut *dut.DUT) error {
 		return errors.Wrap(err, "failed to exit all mode")
 	}
 
-	if err := dut.Conn().CommandContext(ctx, "ectool", "typeccontrol", typecPortNum, "2", "1").Run(); err != nil {
+	if err := dut.Conn().CommandContext(ctx, "ectool", "typeccontrol", typecPortNum, "entermode", "tbt").Run(); err != nil {
 		return errors.Wrap(err, "failed to run TBT alt Mode command")
 	}
 	if err := testing.Poll(ctx, func(ctx context.Context) error {
@@ -316,7 +316,7 @@ func dpAltMode(ctx context.Context, typecPortNum string, dut *dut.DUT) error {
 
 	if err := testing.Poll(ctx, func(ctx context.Context) error {
 
-		if err := dut.Conn().CommandContext(ctx, "ectool", "typeccontrol", typecPortNum, "2", "0").Run(); err != nil {
+		if err := dut.Conn().CommandContext(ctx, "ectool", "typeccontrol", typecPortNum, "entermode", "dp").Run(); err != nil {
 			return errors.Wrap(err, "failed to run DP alt Mode command")
 		}
 
