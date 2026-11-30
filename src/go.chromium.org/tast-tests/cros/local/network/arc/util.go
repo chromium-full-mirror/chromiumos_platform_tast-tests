@@ -157,11 +157,20 @@ func CreateNetworkDumpsysErrorHandler(ctx context.Context, a *arc.ARC) func(stri
 		outdir, ok := testing.ContextOutDir(ctx)
 		if !ok {
 			testing.ContextLog(ctx, "Failed to get context output directory")
+			return
 		}
-		if err := SaveNetworkDumpsys(ctx, a, outdir); err != nil {
+		// Bound the total ADB dump time so a wedged ADB transport cannot starve
+		// cleanupCtx (which may only reserve 5-10s) and block remaining teardown.
+		const dumpTimeout = 3 * time.Second
+		dumpCtx, cancel := context.WithTimeout(ctx, dumpTimeout)
+		defer cancel()
+		if err := SaveNetworkDumpsys(dumpCtx, a, outdir); err != nil {
 			testing.ContextLog(ctx, "Failed to save ARC network dumpsys: ", err)
+			if dumpCtx.Err() != nil {
+				return
+			}
 		}
-		if err := saveARCSocketInfoDump(ctx, a, outdir); err != nil {
+		if err := saveARCSocketInfoDump(dumpCtx, a, outdir); err != nil {
 			testing.ContextLog(ctx, "Failed to save ARC network info dump: ", err)
 		}
 	}
