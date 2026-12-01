@@ -308,7 +308,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			return
 		}
 		if err := tabChecker.Check(ctx); err != nil {
-			testing.ContextLog(ctx, "Tab renderer crashed")
+			testing.ContextLog(ctx, "Tab renderer crashed: ", err)
 		}
 	}(ctx)
 
@@ -1306,7 +1306,14 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 	}
 
 	// Before recording the metrics, check if there is any tab crashed.
-	assertTabActive(ctx)
+	if err := assertTabActive(ctx); err != nil {
+		// The metrics are not reliable after a renderer crash, so skip
+		// recording them. Still save the trace files to help debug the crash.
+		if saveErr := recorder.SaveTraceFiles(closeCtx); saveErr != nil {
+			testing.ContextLog(ctx, "Failed to save trace files: ", saveErr)
+		}
+		return pv, err
+	}
 
 	// Sometimes the nodes on the background window cannot be found.
 	// Activate the window to download the dump from the WebRTC-internals window.
