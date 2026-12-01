@@ -15,12 +15,15 @@ import (
 	"sync"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"go.chromium.org/tast-tests/cros/common/servo"
 	"go.chromium.org/tast-tests/cros/common/tbdep"
 	"go.chromium.org/tast-tests/cros/remote/dutfs"
 	"go.chromium.org/tast-tests/cros/remote/firmware"
 	"go.chromium.org/tast-tests/cros/remote/firmware/fixture"
 	"go.chromium.org/tast/core/errors"
+	"go.chromium.org/tast/core/shutil"
 	"go.chromium.org/tast/core/testing"
 	"go.chromium.org/tast/core/testing/hwdep"
 )
@@ -640,7 +643,7 @@ func getDutFs(ctx context.Context, h *firmware.Helper) (*dutfs.Client, error) {
 
 func startBackgroundProcess(ctx context.Context, h *firmware.Helper, cmd, outputFile string, timeout time.Duration) (cancelfunc, error) {
 	testing.ContextLogf(ctx, "Starting background process with %v timeout: %q", timeout, cmd)
-	wrappedCmd := fmt.Sprintf("{ nohup bash -c '%s' </dev/null &> %s & }; echo $!", cmd, outputFile)
+	wrappedCmd := fmt.Sprintf("{ nohup bash -c %s </dev/null &> %s & }; echo $!", shutil.Escape(cmd), shutil.Escape(outputFile))
 	finalCmd := h.DUT.Conn().CommandContext(ctx, "bash", "-c", wrappedCmd)
 	out, err := finalCmd.Output()
 	if err != nil {
@@ -861,8 +864,7 @@ func parseSensor(ctx context.Context, fs *dutfs.Client, devName string) (*sensor
 }
 
 func startSensorStressTask(ctx context.Context, h *firmware.Helper, sn *sensor, timeout time.Duration) (cancelfunc, error) {
-
-	testing.ContextLog(ctx, "Starting sensor stress task")
+	testing.ContextLogf(ctx, "Starting sensor stress task for %s (%s)", sn.Name, sn.Path)
 	channels := "timestamp"
 	if sn.Name == accel {
 		channels += " accel_x accel_y accel_z"
@@ -879,9 +881,63 @@ func startSensorStressTask(ctx context.Context, h *firmware.Helper, sn *sensor, 
 		return nil, errors.Errorf("Sensor %s is not supported", sn.Name)
 	}
 
-	iioserviceCmd := fmt.Sprintf("iioservice_simpleclient --frequency=%d.%03d --channels=%s --device_id=%d --samples=%d",
-		sn.MaxFrequency/1000, sn.MaxFrequency%1000, channels, sn.IioID, int(timeout.Seconds()*float64(sn.MaxFrequency)/1000))
-	return startBackgroundProcess(ctx, h, iioserviceCmd, fmt.Sprintf("/tmp/%s.out", sn.Path), timeout)
+	iioserviceCmd := shutil.EscapeSlice([]string{
+		"iioservice_simpleclient",
+		fmt.Sprintf("--frequency=%d.%03d", sn.MaxFrequency/1000, sn.MaxFrequency%1000),
+		fmt.Sprintf("--channels=%s", channels),
+		fmt.Sprintf("--device_id=%d", sn.IioID),
+		fmt.Sprintf("--samples=%d", int(timeout.Seconds()*float64(sn.MaxFrequency)/1000)),
+		fmt.Sprintf("--timeout=%d", timeout.Milliseconds()),
+	})
+	outputFile := fmt.Sprintf("/tmp/%s.out", sn.Path)
+	remoteCancel, err := startBackgroundProcess(ctx, h, iioserviceCmd, outputFile, timeout)
+	if err != nil {
+		return nil, err
+	}
+
+	var (
+		once   sync.Once
+		retErr error
+	)
+	return func() error {
+		once.Do(func() {
+			if err := remoteCancel(); err != nil {
+				retErr = err
+				return
+			}
+			if rebooted, err := dutRebooted(ctx, h); err != nil {
+				retErr = err
+				return
+			} else if rebooted {
+				return
+			}
+			if sn.Name != accel && sn.Name != gyro {
+				return
+			}
+
+			out, err := h.DUT.Conn().CommandContext(ctx, "grep", "-c", "-F", "timestamp:", outputFile).Output()
+			var sampleCount int
+			if err != nil {
+				var exitErr *ssh.ExitError
+				if !errors.As(err, &exitErr) || exitErr.ExitStatus() != 1 {
+					retErr = errors.Wrapf(err, "failed to count samples for sensor %s (%s) in %s", sn.Name, sn.Path, outputFile)
+					return
+				}
+			} else {
+				sampleCount, err = strconv.Atoi(strings.TrimSpace(string(out)))
+				if err != nil {
+					retErr = errors.Wrapf(err, "failed to parse sample count %q for sensor %s (%s)", string(out), sn.Name, sn.Path)
+					return
+				}
+			}
+			testing.ContextLogf(ctx, "Sensor %s (%s) sample count: %d", sn.Name, sn.Path, sampleCount)
+			if sampleCount < 1 {
+				retErr = errors.Errorf("sensor %s (%s) produced no samples", sn.Name, sn.Path)
+				return
+			}
+		})
+		return retErr
+	}, nil
 }
 
 // ****** Keyboard Utility Functions ******
