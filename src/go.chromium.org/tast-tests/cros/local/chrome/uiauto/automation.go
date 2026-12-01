@@ -54,8 +54,6 @@ const (
 			}`
 )
 
-const releaseCleanupTime = 20 * time.Millisecond
-
 // Context is the context used when interacting with chrome.automation.
 // Each individual UI interaction is limited by the pollOpts such that it will return an error when the pollOpts timeout.
 type Context struct {
@@ -178,7 +176,7 @@ func Log(msg string) Action {
 
 // ScopedAutoRelease allows the automation tree to be released when not used for
 // some time. It is needed for perf tests (such as ui.MeetCUJ) to reduce cpu and
-// power usage.
+// power usage. Poll intervals >= 10s may allow teardown between iterations.
 type ScopedAutoRelease struct {
 	tconn *chrome.TestConn
 }
@@ -199,62 +197,53 @@ func (ar *ScopedAutoRelease) Reset(ctx context.Context) error {
 	return ar.tconn.Eval(ctx, "tast.automation.setAutoRelease(false)", nil)
 }
 
-// `query` holds context of a finder query and provides a "release" method to
-// clean up when query results are no longer needed.
-type query struct {
-	*chrome.JSObject
-}
-
-// createQueryFromString creates a `query` JS object from the provided query
-// string.
-func (ac *Context) createQueryFromString(ctx context.Context, q string) (*query, error) {
-	expr := fmt.Sprintf(`async function() {
-		let desktop = await tast.automation.getDesktop();
-		let query  = {
-			"execute": async () => {
-				%s
-				query.node = node;
-				query.nodes = nodes;
-			},
-			"release": () => {
-				tast.automation.releaseDesktop();
-			}
-		};
-		return query;
-	}`, q)
-
-	obj := &chrome.JSObject{}
-	if err := ac.tconn.Call(ctx, obj, expr); err != nil {
-		return nil, errors.Wrap(err, "failed to execute the query")
+// evalQuery runs finder query q and body in one async JS try/finally block so
+// Go-side timeouts cannot leak desktopRefCount. The outer getDesktop/releaseDesktop
+// keeps desktop pinned across body (e.g., async BoundsForRange and multi-query Select).
+// body shares scope with q and must not redeclare node, nodes, locale, or selectName.
+// Mutating bodies must not await after their action because evalQuery retries on
+// "Promise was collected".
+func (ac *Context) evalQuery(ctx context.Context, q, body string, out interface{}) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	return &query{obj}, nil
+	expr := fmt.Sprintf(`(async () => {
+		await tast.automation.getDesktop();
+		try {
+			%s
+			%s
+		} finally {
+			tast.automation.releaseDesktop();
+		}
+	})()`, q, body)
+	err := ac.tconn.Eval(ctx, expr, out)
+	// Retry on "Promise was collected" (Conn.Eval does not retry like Conn.Call).
+	// Safe for mutating bodies because they have no await after the action.
+	if err != nil && ctx.Err() == nil && strings.Contains(err.Error(), "Promise was collected") {
+		testing.ContextLog(ctx, "Retrying evalQuery after 'Promise was collected' error")
+		err = ac.tconn.Eval(ctx, expr, out)
+	}
+	return err
 }
 
-func (ac *Context) createQuery(ctx context.Context, finder *nodewith.Finder) (*query, error) {
+// evalFinder generates the query for finder and evaluates it once with body.
+func (ac *Context) evalFinder(ctx context.Context, finder *nodewith.Finder, body string, out interface{}) error {
 	q, err := finder.GenerateQuery()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return ac.createQueryFromString(ctx, q)
+	return ac.evalQuery(ctx, q, body, out)
 }
 
-func (ac *Context) createQueryForMultipleNodes(ctx context.Context, finder *nodewith.Finder) (*query, error) {
-	q, err := finder.GenerateQueryForMultipleNodes()
+// pollFinder generates the query for finder once and polls evalQuery with ac.pollOpts.
+func (ac *Context) pollFinder(ctx context.Context, finder *nodewith.Finder, body string, out interface{}) error {
+	q, err := finder.GenerateQuery()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return ac.createQueryFromString(ctx, q)
-}
-
-// release cleans up the allocated resources for the query and triggers
-// AutomationEventRouter::RemoveAutomationListener since query results are no
-// longer needed and there is no need to send accessibility events indefinitely.
-// See b/278649596.
-func (q *query) release(ctx context.Context) {
-	if err := q.Call(ctx, nil, `function() { this.release(); }`); err != nil {
-		testing.ContextLog(ctx, "query.release error: ", err)
-	}
-	q.Release(ctx)
+	return testing.Poll(ctx, func(ctx context.Context) error {
+		return ac.evalQuery(ctx, q, body, out)
+	}, &ac.pollOpts)
 }
 
 // NodeInfo is a mapping of chrome.automation API AutomationNode.
@@ -280,66 +269,29 @@ type NodeInfo struct {
 
 // Info returns the information for the node found by the input finder.
 func (ac *Context) Info(ctx context.Context, finder *nodewith.Finder) (*NodeInfo, error) {
-	cleanupCtx := ctx
-	deadline, ok := ctx.Deadline()
-	var cancel context.CancelFunc
-	// Reserve time for cleanup if there is sufficient timeout
-	// or no timeout is set.
-	if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-		ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-		defer cancel()
-	}
-
-	q, err := ac.createQuery(ctx, finder)
-	if err != nil {
-		return nil, err
-	}
-	defer q.release(cleanupCtx)
-	expr := fmt.Sprintf(`
-		async function() {
-			await this.execute();
-			let node = this.node;
-			return %s;
-		}
-	`, NodeInfoJS)
+	body := fmt.Sprintf("return %s;", NodeInfoJS)
 	var out NodeInfo
-	err = testing.Poll(ctx, func(ctx context.Context) error {
-		return q.Call(ctx, &out, expr)
-	}, &ac.pollOpts)
+	err := ac.pollFinder(ctx, finder, body, &out)
 	return &out, err
 }
 
 // NodesInfo returns an array of the information for the nodes found by the input finder.
 // Note that the returning array might not contain any node.
 func (ac *Context) NodesInfo(ctx context.Context, finder *nodewith.Finder) ([]NodeInfo, error) {
-	cleanupCtx := ctx
-	deadline, ok := ctx.Deadline()
-	var cancel context.CancelFunc
-	// Reserve time for cleanup if there is sufficient timeout
-	// or no timeout is set.
-	if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-		ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-		defer cancel()
-	}
-
-	q, err := ac.createQueryForMultipleNodes(ctx, finder)
+	q, err := finder.GenerateQueryForMultipleNodes()
 	if err != nil {
 		return nil, err
 	}
-	defer q.release(cleanupCtx)
-	expr := fmt.Sprintf(`
-		async function() {
-			await this.execute();
-			var result = [];
-			this.nodes.forEach(function(node) {
-				result.push(%s);
-			});
-			return result
-		}
+	body := fmt.Sprintf(`
+		const result = [];
+		nodes.forEach(function(node) {
+			result.push(%s);
+		});
+		return result;
 	`, NodeInfoJS)
 	var out []NodeInfo
 	err = testing.Poll(ctx, func(ctx context.Context) error {
-		return q.Call(ctx, &out, expr)
+		return ac.evalQuery(ctx, q, body, &out)
 	}, &ac.pollOpts)
 	return out, err
 }
@@ -359,33 +311,17 @@ func (ac *Context) Matches(ctx context.Context, finder *nodewith.Finder, actual 
 // Location returns the location of the node found by the input finder.
 // It will wait until the location is the same for a two iterations of polling.
 func (ac *Context) Location(ctx context.Context, finder *nodewith.Finder) (*coords.Rect, error) {
-	cleanupCtx := ctx
-	deadline, ok := ctx.Deadline()
-	var cancel context.CancelFunc
-	// Reserve time for cleanup if there is sufficient timeout
-	// or no timeout is set.
-	if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-		ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-		defer cancel()
-	}
-
-	q, err := ac.createQuery(ctx, finder)
+	q, err := finder.GenerateQuery()
 	if err != nil {
 		return nil, err
 	}
-	defer q.release(cleanupCtx)
-	expr := `
-		async function() {
-			await this.execute();
-			return this.node.location;
-		}
-	`
+	const body = "return node.location;"
 	var lastLocation coords.Rect
 	var currentLocation coords.Rect
 	start := time.Now()
 	// Get the initial location of the node.
 	if err := testing.Poll(ctx, func(ctx context.Context) error {
-		if err := q.Call(ctx, &currentLocation, expr); err != nil {
+		if err := ac.evalQuery(ctx, q, body, &currentLocation); err != nil {
 			return err
 		}
 		lastLocation = currentLocation
@@ -397,7 +333,7 @@ func (ac *Context) Location(ctx context.Context, finder *nodewith.Finder) (*coor
 	testing.Sleep(ctx, ac.pollOpts.Interval)
 	// Get the location of the node and ensure the node has not moved between two consecutive retrievals.
 	if err := testing.Poll(ctx, func(ctx context.Context) error {
-		if err := q.Call(ctx, &currentLocation, expr); err != nil {
+		if err := ac.evalQuery(ctx, q, body, &currentLocation); err != nil {
 			// Reset lastLocation on error.
 			lastLocation = coords.Rect{}
 			return testing.PollBreak(errors.Wrap(err, "failed to get node location after the initial retrieval, perhaps the node disappears"))
@@ -417,29 +353,8 @@ func (ac *Context) Location(ctx context.Context, finder *nodewith.Finder) (*coor
 // ImmediateLocation returns the location of the node found by the input finder.
 // It will not wait for the location to be stable.
 func (ac *Context) ImmediateLocation(ctx context.Context, finder *nodewith.Finder) (*coords.Rect, error) {
-	cleanupCtx := ctx
-	deadline, ok := ctx.Deadline()
-	var cancel context.CancelFunc
-	// Reserve time for cleanup if there is sufficient timeout
-	// or no timeout is set.
-	if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-		ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-		defer cancel()
-	}
-
-	q, err := ac.createQuery(ctx, finder)
-	if err != nil {
-		return nil, err
-	}
-	defer q.release(cleanupCtx)
-	expr := `
-		async function() {
-			await this.execute();
-			return this.node.location;
-		}
-	`
 	var loc coords.Rect
-	if err := q.Call(ctx, &loc, expr); err != nil {
+	if err := ac.evalFinder(ctx, finder, "return node.location;", &loc); err != nil {
 		return nil, err
 	}
 	return &loc, nil
@@ -571,16 +486,6 @@ func (w *watcher) release(ctx context.Context) {
 // Select sets the document selection to include everything between the two nodes at the offsets.
 func (ac *Context) Select(startNodeFinder *nodewith.Finder, startOffset int, endNodeFinder *nodewith.Finder, endOffset int) Action {
 	return func(ctx context.Context) error {
-		cleanupCtx := ctx
-		deadline, ok := ctx.Deadline()
-		var cancel context.CancelFunc
-		// Reserve time for cleanup if there is sufficient timeout
-		// or no timeout is set.
-		if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-			ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-			defer cancel()
-		}
-
 		qStart, err := startNodeFinder.GenerateQuery()
 		if err != nil {
 			return err
@@ -592,9 +497,8 @@ func (ac *Context) Select(startNodeFinder *nodewith.Finder, startOffset int, end
 		}
 
 		// Use the nodeFinder code generation to get the start and end nodes.
-		// The statements are enclosed in block to avoid naming collision.
-		query := fmt.Sprintf(`
-		(async () => {
+		// The statements are enclosed in blocks to avoid naming collisions.
+		body := fmt.Sprintf(`
 			let startNode;
 			let endNode;
 			{
@@ -610,17 +514,10 @@ func (ac *Context) Select(startNodeFinder *nodewith.Finder, startOffset int, end
 				anchorOffset: %d,
 				focusObject: endNode,
 				focusOffset: %d
-			  });
-		})()
+			});
 		`, qStart, qEnd, startOffset, endOffset)
 
-		q, err := ac.createQueryFromString(ctx, query)
-		if err != nil {
-			return err
-		}
-		defer q.release(cleanupCtx)
-
-		return q.Call(ctx, nil, `function() { this.execute(); }`)
+		return ac.evalQuery(ctx, "", body, nil)
 	}
 }
 
@@ -628,27 +525,7 @@ func (ac *Context) Select(startNodeFinder *nodewith.Finder, startOffset int, end
 // If any node in the chain is not found, it will return an error.
 func (ac *Context) Exists(finder *nodewith.Finder) Action {
 	return func(ctx context.Context) error {
-		cleanupCtx := ctx
-		deadline, ok := ctx.Deadline()
-		var cancel context.CancelFunc
-		// Reserve time for cleanup if there is sufficient timeout
-		// or no timeout is set.
-		if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-			ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-			defer cancel()
-		}
-
-		q, err := ac.createQuery(ctx, finder)
-		if err != nil {
-			return err
-		}
-		defer q.release(cleanupCtx)
-
-		expr := `
-		async function() {
-			await this.execute();
-		}`
-		return q.Call(ctx, nil, expr)
+		return ac.evalFinder(ctx, finder, "", nil)
 	}
 }
 
@@ -695,40 +572,19 @@ func (ac *Context) IsNodeFound(ctx context.Context, finder *nodewith.Finder) (bo
 // https://source.chromium.org/chromium/chromium/src/+/main:ui/accessibility/platform/automation/automation_tree_manager_owner.cc;l=730;drc=1187260c8a04c6608f6605d6d25678399c7e467f
 // https://source.chromium.org/chromium/chromium/src/+/main:extensions/renderer/resources/automation/automation_node.js;l=731;drc=33977a1cc8b4400f659dd9c8a4270bafca126668
 func (ac *Context) BoundsForRange(ctx context.Context, finder *nodewith.Finder, startIndex, endIndex int) (*coords.Rect, error) {
-	cleanupCtx := ctx
-	deadline, ok := ctx.Deadline()
-	var cancel context.CancelFunc
-	// Reserve time for cleanup if there is sufficient timeout
-	// or no timeout is set.
-	if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-		ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-		defer cancel()
-	}
-
 	if err := ac.WaitForLocation(finder)(ctx); err != nil {
 		return nil, err
 	}
 
-	q, err := ac.createQuery(ctx, finder)
-	if err != nil {
-		return nil, err
-	}
-	defer q.release(cleanupCtx)
-	expr := fmt.Sprintf(`
-		async function() {
-			await this.execute();
-			let node = this.node;
-			if(node.role !== "inlineTextBox" && !node.supportsTextLocation) {
-				throw new Error("BoundsForRange only works on node with Role inlineTextBox.");
-			}
-			return await tast.promisify(tast.bind(node, "boundsForRange"))(%d, %d)
+	body := fmt.Sprintf(`
+		if (node.role !== "inlineTextBox" && !node.supportsTextLocation) {
+			throw new Error("BoundsForRange only works on node with Role inlineTextBox.");
 		}
+		return await tast.promisify(tast.bind(node, "boundsForRange"))(%d, %d);
 	`, startIndex, endIndex)
 
 	var out coords.Rect
-	if err := testing.Poll(ctx, func(ctx context.Context) error {
-		return q.Call(ctx, &out, expr)
-	}, &ac.pollOpts); err != nil {
+	if err := ac.pollFinder(ctx, finder, body, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -1053,29 +909,8 @@ func (ac *Context) EnsureGoneFor(finder *nodewith.Finder, duration time.Duration
 // If any node in the chain is not found, it will return nil.
 func (ac *Context) Gone(finder *nodewith.Finder) Action {
 	return func(ctx context.Context) error {
-		cleanupCtx := ctx
-		deadline, ok := ctx.Deadline()
-		var cancel context.CancelFunc
-		// Reserve time for cleanup if there is sufficient timeout
-		// or no timeout is set.
-		if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-			ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-			defer cancel()
-		}
-
-		q, err := ac.createQuery(ctx, finder)
-		if err != nil {
-			return err
-		}
-		defer q.release(cleanupCtx)
-
-		expr := `
-		async function() {
-			await this.execute();
-			return !!this.node;
-		}`
 		var exists bool
-		if err := q.Call(ctx, &exists, expr); err != nil {
+		if err := ac.evalFinder(ctx, finder, "return !!node;", &exists); err != nil {
 			// Only consider the node gone if we get a not found error.
 			if nodewith.IsNodeNotFoundErr(err) {
 				return nil
@@ -1374,30 +1209,7 @@ func (ac *Context) DoDefaultUntil(finder *nodewith.Finder, condition func(contex
 func (ac *Context) FocusAndWait(finder *nodewith.Finder) Action {
 	return ac.WaitForEvent(nodewith.Root(), event.Focus, func(ctx context.Context) error {
 		actionlogger.RecordWaitUIAction(ctx, ac.tconn, actionlogger.WaitUIFocused, finder.Pretty())
-		cleanupCtx := ctx
-		deadline, ok := ctx.Deadline()
-		var cancel context.CancelFunc
-		// Reserve time for cleanup if there is sufficient timeout
-		// or no timeout is set.
-		if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-			ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-			defer cancel()
-		}
-
-		q, err := ac.createQuery(ctx, finder)
-		if err != nil {
-			return err
-		}
-		defer q.release(cleanupCtx)
-		expr := `
-			async function() {
-				await this.execute();
-				this.node.focus();
-			}
-		`
-		return testing.Poll(ctx, func(ctx context.Context) error {
-			return q.Call(ctx, nil, expr)
-		}, &ac.pollOpts)
+		return ac.pollFinder(ctx, finder, "node.focus();", nil)
 	})
 }
 
@@ -1451,28 +1263,7 @@ func Sleep(d time.Duration) Action {
 // MakeVisible returns a function that calls makeVisible() JS method to make found node visible.
 func (ac *Context) MakeVisible(finder *nodewith.Finder) Action {
 	return func(ctx context.Context) error {
-		cleanupCtx := ctx
-		deadline, ok := ctx.Deadline()
-		var cancel context.CancelFunc
-		// Reserve time for cleanup if there is sufficient timeout
-		// or no timeout is set.
-		if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-			ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-			defer cancel()
-		}
-
-		q, err := ac.createQuery(ctx, finder)
-		if err != nil {
-			return err
-		}
-		defer q.release(cleanupCtx)
-		expr := `
-		async function() {
-			await this.execute();
-			this.node.makeVisible();
-		}`
-
-		if err := q.Call(ctx, nil, expr); err != nil {
+		if err := ac.evalFinder(ctx, finder, "node.makeVisible();", nil); err != nil {
 			return errors.Wrap(err, "failed to call makeVisible() on the node")
 		}
 		return nil
@@ -1564,30 +1355,7 @@ func (ac *Context) DoDefault(finder *nodewith.Finder) Action {
 			}
 			actionlogger.RecordClickAction(ctx, ac.tconn, actionlogger.MouseClick, finder.Pretty(), *loc, loc.CenterPoint(), mouse.LeftButton)
 		}
-		cleanupCtx := ctx
-		deadline, ok := ctx.Deadline()
-		var cancel context.CancelFunc
-		// Reserve time for cleanup if there is sufficient timeout
-		// or no timeout is set.
-		if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-			ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-			defer cancel()
-		}
-
-		q, err := ac.createQuery(ctx, finder)
-		if err != nil {
-			return err
-		}
-		defer q.release(cleanupCtx)
-		expr := `
-		async function() {
-			await this.execute();
-			this.node.doDefault();
-		}`
-
-		if err := testing.Poll(ctx, func(ctx context.Context) error {
-			return q.Call(ctx, nil, expr)
-		}, &ac.pollOpts); err != nil {
+		if err := ac.pollFinder(ctx, finder, "node.doDefault();", nil); err != nil {
 			return errors.Wrap(err, "failed to call doDefault() on the node")
 		}
 
@@ -1599,30 +1367,7 @@ func (ac *Context) DoDefault(finder *nodewith.Finder) Action {
 // scroll offset on a node to scroll it to its default scroll position.
 func (ac *Context) ResetScrollOffset(finder *nodewith.Finder) Action {
 	return func(ctx context.Context) error {
-		cleanupCtx := ctx
-		deadline, ok := ctx.Deadline()
-		var cancel context.CancelFunc
-		// Reserve time for cleanup if there is sufficient timeout
-		// or no timeout is set.
-		if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-			ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-			defer cancel()
-		}
-
-		q, err := ac.createQuery(ctx, finder)
-		if err != nil {
-			return err
-		}
-		defer q.release(cleanupCtx)
-		expr := `
-		async function() {
-			await this.execute();
-			this.node.setScrollOffset(0, 0);
-		}`
-
-		if err := testing.Poll(ctx, func(ctx context.Context) error {
-			return q.Call(ctx, nil, expr)
-		}, &ac.pollOpts); err != nil {
+		if err := ac.pollFinder(ctx, finder, "node.setScrollOffset(0, 0);", nil); err != nil {
 			return errors.Wrap(err, "failed to call setScrollOffset() on the node")
 		}
 
@@ -1634,30 +1379,7 @@ func (ac *Context) ResetScrollOffset(finder *nodewith.Finder) Action {
 // scroll the node to make it visible.
 func (ac *Context) ScrollToVisible(finder *nodewith.Finder) Action {
 	return func(ctx context.Context) error {
-		cleanupCtx := ctx
-		deadline, ok := ctx.Deadline()
-		var cancel context.CancelFunc
-		// Reserve time for cleanup if there is sufficient timeout
-		// or no timeout is set.
-		if !ok || time.Until(deadline) > releaseCleanupTime+100*time.Millisecond {
-			ctx, cancel = ctxutil.Shorten(ctx, releaseCleanupTime)
-			defer cancel()
-		}
-
-		q, err := ac.createQuery(ctx, finder)
-		if err != nil {
-			return err
-		}
-		defer q.release(cleanupCtx)
-		expr := `
-		async function() {
-			await this.execute();
-			this.node.makeVisible();
-		}`
-
-		if err := testing.Poll(ctx, func(ctx context.Context) error {
-			return q.Call(ctx, nil, expr)
-		}, &ac.pollOpts); err != nil {
+		if err := ac.pollFinder(ctx, finder, "node.makeVisible();", nil); err != nil {
 			return errors.Wrap(err, "failed to call makeVisible() on the node")
 		}
 
