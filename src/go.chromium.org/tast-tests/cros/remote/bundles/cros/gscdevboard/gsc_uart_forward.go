@@ -7,6 +7,7 @@ package gscdevboard
 import (
 	"context"
 	"math/rand"
+	"strings"
 	"time"
 
 	"go.chromium.org/tast-tests/cros/common/firmware/ti50"
@@ -33,6 +34,8 @@ func init() {
 	})
 }
 
+// GSCUARTForward verifies bidirectional CCD UART forwarding across AP power
+// states and servo_micro presence.
 func GSCUARTForward(ctx context.Context, s *testing.State) {
 	b := utils.NewDevboardHelper(s, s.FixtValue().(*fixture.Value))
 	th := utils.FirmwareTestingHelper{FirmwareTestingHelperDelegate: s}
@@ -63,14 +66,16 @@ func GSCUARTForward(ctx context.Context, s *testing.State) {
 
 	// Test forwarding on each of three ports.
 	s.Log("AP off, no uServo")
-	testForwardingUARTs(ctx, s, b, r, true, true, false, "AP off, no uServo")
+	tc := uartForwardCase{name: "AP off, no uServo", expectUARTToUSB: true, expectUSBToUART: true}
+	testForwardingUARTs(ctx, s, b, i, r, tc)
 
 	// Simulate the AP processor being turned on, in order to enable AP forwarding.
 	b.GpioSet(ctx, ti50.GpioTi50PltRstL, true)
 
 	// Test forwarding on each of three ports.
 	s.Log("AP on, no uServo")
-	testForwardingUARTs(ctx, s, b, r, true, true, true, "AP on, no uServo")
+	tc.name, tc.apOn = "AP on, no uServo", true
+	testForwardingUARTs(ctx, s, b, i, r, tc)
 
 	b.GpioApplyStrap(ctx, ti50.CCDModeOff)
 
@@ -96,37 +101,66 @@ func GSCUARTForward(ctx context.Context, s *testing.State) {
 
 	// Test forwarding on each of three ports.
 	s.Log("AP off, with uServo")
-	testForwardingUARTs(ctx, s, b, r, true, false, false, "AP off, with uServo")
+	tc = uartForwardCase{name: "AP off, with uServo", expectUARTToUSB: true}
+	testForwardingUARTs(ctx, s, b, i, r, tc)
 
 	// Simulate the AP processor being turned on, in order to enable AP forwarding.
 	b.GpioSet(ctx, ti50.GpioTi50PltRstL, true)
 
 	// Test forwarding on each of three ports.
 	s.Log("AP on, with uServo")
-	testForwardingUARTs(ctx, s, b, r, true, false, true, "AP on, with uServo")
+	tc = uartForwardCase{name: "AP on, with uServo", expectUARTToUSB: true, apOn: true}
+	testForwardingUARTs(ctx, s, b, i, r, tc)
 }
-func testForwardingUARTs(ctx context.Context, s *testing.State, b utils.DevboardHelper, r *rand.Rand, expectUartToUsb, expectUsbToUart, apOn bool, caseStr string) {
+
+type uartForwardCase struct {
+	name            string
+	expectUARTToUSB bool
+	expectUSBToUART bool
+	apOn            bool
+}
+
+func testForwardingUARTs(ctx context.Context, s *testing.State, b utils.DevboardHelper,
+	i *ti50.CrOSImage, r *rand.Rand, tc uartForwardCase) {
 	gscProps := b.GscProperties()
 
-	if err := b.TestUARTForwarding(ctx, r, ti50.UartEC, expectUartToUsb, expectUsbToUart, caseStr); err != nil {
+	if err := b.TestUARTForwarding(ctx, r, ti50.UartEC,
+		tc.expectUARTToUSB, tc.expectUSBToUART, tc.name); err != nil {
 		s.Errorf("EC UART failed: %s", err)
 	}
-	apExpectUartToUsb := expectUartToUsb && apOn
-	apExpectUsbToUart := expectUsbToUart && apOn
-	if err := b.TestUARTForwarding(ctx, r, ti50.UartAP, apExpectUartToUsb, apExpectUsbToUart, caseStr); err != nil {
+	apUARTToUSB := tc.expectUARTToUSB && tc.apOn
+	apUSBToUART := tc.expectUSBToUART && tc.apOn
+	if err := b.TestUARTForwarding(ctx, r, ti50.UartAP,
+		apUARTToUSB, apUSBToUART, tc.name); err != nil {
 		s.Errorf("AP UART failed: %s", err)
 	}
 
 	if !gscProps.HasFpmcuUart() {
 		return
 	}
-	// When AP is on, both old and new firmware versions forward FPMCU UART.
-	// When AP is off, newer firmware gates FPMCU UART behind AP power state (matching AP UART).
-	if apOn {
-		if err := b.TestUARTForwarding(ctx, r, ti50.UartFPMCU, expectUartToUsb, expectUsbToUart, caseStr); err != nil {
-			s.Errorf("FPMCU UART failed: AP on: %s", err)
+	// When AP is on, all firmware versions forward FPMCU UART.
+	// When AP is off, firmware with FPMCU gating disables UARTFPMCU while older
+	// and post-revert firmware forwards it. Query ccdstate to pick the expected
+	// behavior in a single TestUARTForwarding call (avoiding double-probe buffer
+	// corruption on NT shields, see b/566996014).
+	// TODO(b/545005646): Require AP-off gating once FPMCU gating re-lands.
+	fpmcuExpectUARTToUSB := tc.expectUARTToUSB
+	fpmcuExpectUSBToUART := tc.expectUSBToUART
+	if !tc.apOn {
+		ccdState, err := i.CCDStateInfo(ctx)
+		if err != nil {
+			s.Errorf("Failed to get ccdstate for FPMCU UART check: %s", err)
+			return
 		}
-	} else if err := b.TestUARTForwarding(ctx, r, ti50.UartFPMCU, false, false, caseStr); err != nil {
-		s.Errorf("FPMCU UART failed: not gated by AP off: %s", err)
+		if !strings.Contains(ccdState.StateFlags, "UARTFPMCU") {
+			fpmcuExpectUARTToUSB = false
+			fpmcuExpectUSBToUART = false
+		}
+	}
+	err := b.TestUARTForwarding(
+		ctx, r, ti50.UartFPMCU, fpmcuExpectUARTToUSB, fpmcuExpectUSBToUART, tc.name,
+	)
+	if err != nil {
+		s.Errorf("FPMCU UART failed: %s", err)
 	}
 }
