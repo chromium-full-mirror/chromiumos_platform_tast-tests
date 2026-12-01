@@ -84,7 +84,7 @@ type shareToastNotificationStruct struct {
 var ShareToastNotification = shareToastNotificationStruct{
 	Toast:        toastNode,
 	Msg:          nodewith.Name("1 folder shared with Linux").Role(role.StaticText).Ancestor(toastNode),
-	ManageButton: nodewith.Name("Manage").Role(role.Button),
+	ManageButton: nodewith.Name("Manage").Role(role.Button).Ancestor(toastNode),
 }
 
 // SharedFolders provides support for actions and records on shared folders.
@@ -134,7 +134,7 @@ func (sf *SharedFolders) ShareMyFilesOK(ctx context.Context, filesApp *filesapp.
 		sf.ShareMyFiles(ctx, filesApp),
 
 		// Click button Ok on the confirmation dialog.
-		sf.ui.LeftClick(ShareConfirmDialog.OkButton),
+		sf.ui.DoDefault(ShareConfirmDialog.OkButton),
 
 		sf.checkToastNotification(),
 
@@ -156,7 +156,7 @@ func (sf *SharedFolders) ShareDriveOK(ctx context.Context, filesApp *filesapp.Fi
 			sf.checkConfirmationDialog(DriveMsg),
 
 			// Click button Ok on the confirmation dialog.
-			sf.ui.LeftClick(ShareConfirmDialog.OkButton),
+			sf.ui.DoDefault(ShareConfirmDialog.OkButton),
 
 			sf.checkToastNotification(),
 			sf.AddFolder(SharedDrive))(ctx)

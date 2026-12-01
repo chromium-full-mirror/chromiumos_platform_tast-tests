@@ -78,7 +78,7 @@ func ShareFilesToast(ctx context.Context, s *testing.State) {
 
 	if err := uiauto.Combine("share My files and click button Manage on toast",
 		sharedFolders.ShareMyFilesOK(ctx, filesApp),
-		uiauto.New(tconn).LeftClick(sharedfolders.ShareToastNotification.ManageButton))(ctx); err != nil {
+		uiauto.New(tconn).DoDefault(sharedfolders.ShareToastNotification.ManageButton))(ctx); err != nil {
 		s.Fatal("Failed to share My files: ", err)
 	}
 
