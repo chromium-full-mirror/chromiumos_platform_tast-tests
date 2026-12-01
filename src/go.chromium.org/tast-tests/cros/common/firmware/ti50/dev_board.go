@@ -169,6 +169,16 @@ const (
 	GscNTShieldV2 TestbedType = "gsc_nt_shield_v2"
 )
 
+// bootTimeout returns how long WaitUntilBooted waits for a GSC on this testbed.
+func (t TestbedType) bootTimeout() time.Duration {
+	if t == GscHostEmulation {
+		// The emulator shares the host with other CI work, and host disk
+		// and CPU contention can stall a boot well past 2 seconds.
+		return 10 * time.Second
+	}
+	return 2 * time.Second
+}
+
 // ChipType is the type of chip on a testbed.
 type ChipType string
 

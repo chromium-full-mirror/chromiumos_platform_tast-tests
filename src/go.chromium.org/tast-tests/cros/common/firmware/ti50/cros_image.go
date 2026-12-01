@@ -358,7 +358,7 @@ func MustOpenCrOSImage(ctx context.Context, console SerialChannel, failWith Fata
 
 // WaitUntilBooted waits until the image is fully booted.
 func (i *CrOSImage) WaitUntilBooted(ctx context.Context) error {
-	return i.CommandImage.WaitUntilBooted(ctx, 2*time.Second)
+	return i.CommandImage.WaitUntilBooted(ctx, i.TestbedType.bootTimeout())
 }
 
 // CrOSImageHelpOutput holds relevant data from the 'help' command.
