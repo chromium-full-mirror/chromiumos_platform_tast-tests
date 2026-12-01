@@ -1,5 +1,5 @@
 {
-    "sha256sum": "3be33506733638b1425a507a64c6650d2a12cf149f64f741bff29b6c5813e831",
-    "size": 407482368,
-    "url": "gs://cros-containers-staging/160/images/debian/bookworm/amd64/test/20261109_18:28/rootfs.squashfs"
+    "sha256sum": "51747170a33ccfe0ceca13098282778b1dc9eaae27fb019571b8575f7454a40e",
+    "size": 407527424,
+    "url": "gs://cros-containers-staging/161/images/debian/bookworm/amd64/test/20261201_18:53/rootfs.squashfs"
 }

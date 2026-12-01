@@ -1,5 +1,5 @@
 {
-    "sha256sum": "47d9a53577838e86b4ca121813fd892b9c319cd460e58a5f0b1b77a3f5718416",
-    "size": 680,
-    "url": "gs://cros-containers-staging/160/images/debian/bookworm/amd64/app_test/20261109_18:28/lxd.tar.xz"
+    "sha256sum": "6298748ec053dee84ef4a57499befdb55efceb1b23a3753c2bbfd8f886406fed",
+    "size": 684,
+    "url": "gs://cros-containers-staging/161/images/debian/bookworm/amd64/app_test/20261201_18:53/lxd.tar.xz"
 }
