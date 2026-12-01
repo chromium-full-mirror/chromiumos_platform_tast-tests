@@ -146,7 +146,7 @@ func init() {
 		SetUpTimeout:    4*time.Minute + tearDownTime,
 		ResetTimeout:    5 * time.Second,
 		PreTestTimeout:  4 * time.Minute,
-		PostTestTimeout: 3 * time.Minute,
+		PostTestTimeout: 4 * time.Minute, // Includes the 2 minutes daemon uptime wait and the cellular connect check on test failure.
 		TearDownTimeout: tearDownTime,
 		Parent:          "cellularStressRemote",
 		Impl:            newCellularFixture(),
@@ -1216,12 +1216,24 @@ func (f *cellularFixture) PostTest(ctx context.Context, s *testing.FixtTestState
 			testing.ContextLog(ctx, "Unable to enable Cellular on PostTest: ", err)
 		}
 	}
-	if isApnTestRequiringEcReset(s.TestName()) {
-		f.dutBrokenUntilReboot = errors.Errorf("ec reset requested to clear APNs after %s", s.TestName())
-		testing.ContextLogf(ctx, "PostTest: %s completed. Requesting a dut ec reset from remote fixture to clear APNs", s.TestName())
-		if err := os.WriteFile(EcResetOnResetRequestedFlagPath, []byte("1"), 0666); err != nil {
-			testing.ContextLogf(ctx, "Could not write to %s: %s", EcResetOnResetRequestedFlagPath, err)
+	// A warm reboot does not power-cycle the modem on many boards, so a modem
+	// left unregistered or idle by a failed test can stay broken after the
+	// remote fixture reboots the DUT, and fail the post-test repair audit.
+	// Only request an EC reset if cellular still cannot connect after the
+	// daemons were restarted, so failures unrelated to the modem state do not
+	// EC reset the DUT on every run.
+	var modemNotRecoveredErr error
+	if s.HasError() && isTestRequiringEcResetOnFailure(s.TestName()) {
+		if modemNotRecoveredErr = f.checkCellularConnects(ctx); modemNotRecoveredErr == nil {
+			testing.ContextLogf(ctx, "PostTest: %s failed, but cellular connects. Skipping dut ec reset", s.TestName())
 		}
+	}
+	if isApnTestRequiringEcReset(s.TestName()) {
+		testing.ContextLogf(ctx, "PostTest: %s completed. Requesting a dut ec reset from remote fixture to clear APNs", s.TestName())
+		f.requestECReset(ctx, errors.Errorf("ec reset requested to clear APNs after %s", s.TestName()))
+	} else if modemNotRecoveredErr != nil {
+		testing.ContextLogf(ctx, "PostTest: %s failed and cellular cannot connect (%v). Requesting a dut ec reset from remote fixture to recover the modem", s.TestName(), modemNotRecoveredErr)
+		f.requestECReset(ctx, errors.Wrapf(modemNotRecoveredErr, "ec reset requested to recover the modem after %s failed", s.TestName()))
 	} else if modem, waitForModemErr := modemmanager.NewModem(ctx); waitForModemErr != nil {
 		testing.ContextLog(ctx, "Failed to create modem object: ", waitForModemErr)
 		// b/407604639 :  When the L850 modem doesn't come back after reset, we need to ec reset the
@@ -1229,11 +1241,8 @@ func (f *cellularFixture) PostTest(ctx context.Context, s *testing.FixtTestState
 		// previous clean state, run the TearDown/SetUp by returning an error on Reset(). We use
 		// dutBrokenUntilReboot to trigger a fixture TearDown/SetUp on Reset().
 		if isL850(ctx, s) {
-			f.dutBrokenUntilReboot = waitForModemErr
 			testing.ContextLog(ctx, "PostTest: L850 Modem not detected. Requesting a dut ec reset from remote fixture")
-			if err := os.WriteFile(EcResetOnResetRequestedFlagPath, []byte("1"), 0666); err != nil {
-				testing.ContextLogf(ctx, "Could not write to %s: %s", EcResetOnResetRequestedFlagPath, err)
-			}
+			f.requestECReset(ctx, waitForModemErr)
 		}
 	} else {
 		if err := RebootL850VerizonIfModemCanNoLongerConnect(ctx, &modem); err != nil {
@@ -1284,6 +1293,32 @@ func (f *cellularFixture) enableCellularIfNeeded(ctx context.Context) error {
 		return errors.Wrap(err, "failed waiting for Cellular Scanning property to become false")
 	}
 	return f.helper.Manager.EnableTechnology(ctx, shill.TechnologyCellular)
+}
+
+// requestECReset requests the remote fixture to EC reset the DUT, and makes the
+// next Reset() return reason to trigger a fixture TearDown and SetUp, since the
+// DUT state after an EC reset is not the same as after SetUp.
+func (f *cellularFixture) requestECReset(ctx context.Context, reason error) {
+	f.dutBrokenUntilReboot = reason
+	if err := os.WriteFile(EcResetOnResetRequestedFlagPath, []byte("1"), 0666); err != nil {
+		testing.ContextLogf(ctx, "Could not write to %s: %s", EcResetOnResetRequestedFlagPath, err)
+	}
+}
+
+// checkCellularConnects returns an error if the default cellular service cannot
+// be found and connected within a short time.
+func (f *cellularFixture) checkCellularConnects(ctx context.Context) error {
+	const timeout = 60 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	service, err := f.helper.FindServiceForDevice(ctx)
+	if err != nil {
+		return errors.Wrap(err, "failed to find the default cellular service")
+	}
+	if err := f.helper.ConnectToServiceWithTimeout(ctx, service, timeout); err != nil {
+		return errors.Wrap(err, "failed to connect to the default cellular service")
+	}
+	return nil
 }
 
 func (f *cellularFixture) fixtureCleanUp(ctx context.Context, s *testing.FixtState) {
@@ -1448,6 +1483,19 @@ func isApnTestRequiringEcReset(testName string) bool {
 		"CustomDefaultApnBehavior",
 		"ShillValidateProfile",
 		"ShillInvalidApn",
+	} {
+		if strings.Contains(testName, t) {
+			return true
+		}
+	}
+	return false
+}
+
+// isTestRequiringEcResetOnFailure returns true for tests that can leave the modem
+// unregistered or idle when they fail, which a warm reboot does not recover.
+func isTestRequiringEcResetOnFailure(testName string) bool {
+	for _, t := range []string{
+		"HostStressEnableDisable",
 	} {
 		if strings.Contains(testName, t) {
 			return true

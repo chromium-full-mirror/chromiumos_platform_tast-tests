@@ -47,7 +47,7 @@ func HostStressEnableDisable(ctx context.Context, s *testing.State) {
 			}
 			ipv4, ipv6, err := helper.GetNetworkProvisionedCellularIPTypes(ctx)
 			if err != nil {
-				s.Fatal("Failed to read APN info: ", err)
+				return errors.Wrap(err, "failed to read network provisioned IP types")
 			}
 			s.Log("ipv4: ", ipv4, " ipv6: ", ipv6)
 			if err := cellular.VerifyIPConnectivityUsingCurl(ctx, testexec.CommandContext, ipv4, ipv6); err != nil {
