@@ -67,18 +67,35 @@ func LaunchHelpAppInBrowserMenu(ctx context.Context, s *testing.State) {
 	ui := uiauto.New(tconn)
 
 	browserAppMenuButtonFinder := nodewith.ClassName("BrowserAppMenuButton").Role(role.PopUpButton)
+	helpFooterButtonFinder := nodewith.ClassName("AppMenuFooterButton").Name("Help")
+	// TODO(b/488043623): Remove the legacy MenuItemView fallback once
+	// kAppMenuGlowUp is fully rolled out and the flag is cleaned up.
 	helpMenuItemFinder := nodewith.ClassName("MenuItemView").Name("Help")
-	getHelpMenuItemFinder := nodewith.ClassName("MenuItemView").Name("Get Help")
+	getHelpMenuItemFinder := nodewith.Role(role.MenuItem).Name("Get Help")
+
+	openHelpSubmenu := uiauto.NamedAction("open Help submenu", func(ctx context.Context) error {
+		found, err := ui.FindAnyExists(ctx, helpFooterButtonFinder, helpMenuItemFinder)
+		if err != nil {
+			return err
+		}
+		if found == helpFooterButtonFinder {
+			// With kAppMenuGlowUp enabled, Help is a pinned footer button
+			// (always visible on screen) whose submenu is opened via
+			// MenuController mouse handling rather than accessible DoDefault.
+			return ui.LeftClick(helpFooterButtonFinder)(ctx)
+		}
+		// In the legacy app menu, the help menu item may not be on the screen
+		// when the DUT has a small display area (e.g., krane) and thus the user
+		// needs to scroll to find it. It seems that in the UI tree this item is
+		// still visible, and we don't have a good way to simulate the scroll
+		// action. Use DoDefault instead of LeftClick here so that it can be
+		// "clicked" even if it's not on the screen.
+		return ui.DoDefault(helpMenuItemFinder)(ctx)
+	})
 
 	if err := uiauto.Combine("launch Help app from Chrome browser",
 		ui.LeftClick(browserAppMenuButtonFinder),
-		// The help menu item may not be on the screen when the DUT has a small
-		// display area (e.g., krane) and thus the user needs to scroll to find
-		// it. It seems that in the UI tree this item is still visible, and we
-		// don't have a good way to simulate the scroll action. Use DoDefault
-		// instead of LeftClick here so that it can be "clicked" even if it's
-		// not on the screen.
-		ui.DoDefault(helpMenuItemFinder),
+		openHelpSubmenu,
 		ui.LeftClick(getHelpMenuItemFinder),
 		helpapp.NewContext(cr, tconn).WaitForApp(),
 	)(ctx); err != nil {
