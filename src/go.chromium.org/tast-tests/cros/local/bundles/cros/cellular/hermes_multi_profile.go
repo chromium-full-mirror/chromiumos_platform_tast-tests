@@ -10,6 +10,7 @@ import (
 
 	"go.chromium.org/tast-tests/cros/common/hermesconst"
 	"go.chromium.org/tast-tests/cros/local/hermes"
+	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/testing"
 )
 
@@ -26,6 +27,10 @@ func init() {
 }
 
 func HermesMultiProfile(ctx context.Context, s *testing.State) {
+	// Reserve time to restore the initially enabled profile.
+	cleanupCtx := ctx
+	ctx, cancel := ctxutil.Shorten(ctx, time.Minute)
+	defer cancel()
 
 	euicc, _, err := hermes.GetEUICC(ctx, false)
 	if err != nil {
@@ -45,6 +50,14 @@ func HermesMultiProfile(ctx context.Context, s *testing.State) {
 	if err != nil {
 		s.Fatal("Could not read profile status: ", err)
 	}
+	// Restore the initial eSIM state so that the test does not leave the DUT
+	// with a different (possibly inactive) profile enabled, or with no profile
+	// enabled, which breaks subsequent tests and lab SIM audits.
+	defer func(ctx context.Context) {
+		if err := euicc.RestoreEnabledProfile(ctx, p); err != nil {
+			s.Error("Failed to restore initially enabled profile: ", err)
+		}
+	}(cleanupCtx)
 
 	// Disable all profiles before starting the test
 	if p != nil {

@@ -242,3 +242,48 @@ func (e *EUICC) EnableAnyProfile(ctx context.Context) error {
 	}
 	return nil
 }
+
+// RestoreEnabledProfile restores the eSIM so that p is the enabled profile,
+// or so that no profile is enabled if p is nil. It is intended to be used in
+// test cleanup with a profile previously returned by EnabledProfile.
+// Any other enabled profile is explicitly disabled before p is enabled,
+// since implicit profile switching is unreliable on some eUICCs
+// (b/169946663).
+func (e *EUICC) RestoreEnabledProfile(ctx context.Context, p *Profile) error {
+	if p == nil {
+		return e.DisableProfile(ctx)
+	}
+
+	var disableErr error
+	enabled, err := e.EnabledProfile(ctx)
+	if err != nil {
+		// Do not abort on a transient failure; still try to enable p.
+		testing.ContextLogf(ctx, "Failed to read enabled profile, still trying to enable %v: %v", p, err)
+	} else if enabled != nil {
+		if enabled.ObjectPath() == p.ObjectPath() {
+			testing.ContextLogf(ctx, "Profile %v is already enabled", p)
+			return nil
+		}
+		testing.ContextLog(ctx, "Disabling profile ", enabled)
+		if disableErr = enabled.Call(ctx, hermesconst.ProfileMethodDisable).Err; disableErr != nil {
+			// Still try to enable p; the eUICC may implicitly disable the other profile.
+			testing.ContextLogf(ctx, "Failed to disable profile %v: %v", enabled, disableErr)
+		}
+	}
+
+	testing.ContextLog(ctx, "Enabling profile ", p)
+	enableErr := p.Call(ctx, hermesconst.ProfileMethodEnable).Err
+	if err := CheckProperty(ctx, p.DBusObject, hermesconst.ProfilePropertyState, int32(hermesconst.ProfileStateEnabled)); err != nil {
+		if enableErr != nil {
+			err = enableErr
+		}
+		if disableErr != nil {
+			return errors.Wrapf(err, "failed to enable profile %v (prior disable of %v also failed: %v)", p, enabled, disableErr)
+		}
+		return errors.Wrapf(err, "failed to enable profile %v", p)
+	}
+	if enableErr != nil {
+		testing.ContextLogf(ctx, "Enable of %v returned an error, but the profile is enabled: %v", p, enableErr)
+	}
+	return nil
+}
