@@ -56,7 +56,7 @@ func init() {
 		},
 		SetUpTimeout:    setUpTimeout,
 		TearDownTimeout: tearDownTimeout,
-		Vars:            []string{"ui.signinProfileTestExtensionManifestKey", tape.ServiceAccount1, tape.ServiceAccount2},
+		Vars:            []string{"ui.signinProfileTestExtensionManifestKey", tape.ServiceAccount1},
 		ServiceDeps:     serviceDeps,
 	})
 	testing.AddFixture(&testing.Fixture{
@@ -74,7 +74,7 @@ func init() {
 		},
 		SetUpTimeout:    setUpTimeout,
 		TearDownTimeout: tearDownTimeout,
-		Vars:            []string{"ui.signinProfileTestExtensionManifestKey", tape.ServiceAccount1, tape.ServiceAccount2},
+		Vars:            []string{"ui.signinProfileTestExtensionManifestKey", tape.ServiceAccount1},
 		ServiceDeps:     serviceDeps,
 	})
 	testing.AddFixture(&testing.Fixture{
@@ -96,7 +96,7 @@ func init() {
 		},
 		SetUpTimeout:    setUpTimeout,
 		TearDownTimeout: tearDownTimeout,
-		Vars:            []string{"ui.signinProfileTestExtensionManifestKey", tape.ServiceAccount1, tape.ServiceAccount2},
+		Vars:            []string{"ui.signinProfileTestExtensionManifestKey", tape.ServiceAccount1},
 		ServiceDeps:     serviceDeps,
 	})
 
@@ -125,7 +125,6 @@ func init() {
 		Vars: []string{
 			"ui.signinProfileTestExtensionManifestKey",
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 		ServiceDeps: serviceDeps,
 	})
@@ -153,7 +152,6 @@ func init() {
 		Vars: []string{
 			"ui.signinProfileTestExtensionManifestKey",
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 		ServiceDeps: serviceDeps,
 	})
@@ -179,7 +177,6 @@ func init() {
 		Vars: []string{
 			"ui.signinProfileTestExtensionManifestKey",
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 		ServiceDeps: serviceDeps,
 	})
@@ -231,7 +228,7 @@ func (f *fixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) interface
 	chromeExtraArgs = append(chromeExtraArgs, f.extraArgs...)
 
 	defer func(ctx context.Context) {
-		if err := uploadTapeDeprovisioningIDs(ctx, cl, s.DUT(), []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)}); err != nil {
+		if err := uploadTapeDeprovisioningIDs(ctx, cl, s.DUT(), []string{s.RequiredVar(tape.ServiceAccount1)}); err != nil {
 			s.Error("Failed to upload deprovisioning ids: ", err)
 		}
 	}(cleanupCtx)
@@ -282,7 +279,7 @@ func (f *fixtureImpl) TearDown(ctx context.Context, s *testing.FixtState) {
 	}
 	defer cl.Close(ctx)
 
-	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)})
+	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1)})
 	if err != nil {
 		s.Fatal("Failed to create tape client: ", err)
 	}
