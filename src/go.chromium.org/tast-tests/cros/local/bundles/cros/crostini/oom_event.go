@@ -8,11 +8,13 @@ import (
 	"context"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 
 	"go.chromium.org/tast-tests/cros/common/chrome/histogram"
+	"go.chromium.org/tast-tests/cros/common/fixture"
 	"go.chromium.org/tast-tests/cros/common/testexec"
 	"go.chromium.org/tast-tests/cros/local/chrome"
 	"go.chromium.org/tast-tests/cros/local/chrome/metrics"
@@ -34,6 +36,7 @@ const (
 	crosEventHistogram                = "Platform.CrOSEvent"
 	sigRegexp                         = "sig=guest-oom-event-.*tail.*"
 	logRegexp                         = ".* Out of memory: Killed process .*tail.*"
+	baguetteVMTypeRegexp              = "(?m)^upload_var_vm_type=baguette$"
 	oomEventHistogramEnum             = 34
 	killCode                          = 9
 )
@@ -60,6 +63,11 @@ func init() {
 				ExtraSoftwareDeps: []string{"dlc"},
 				ExtraHardwareDeps: crostini.CrostiniOptimalPerf,
 				Fixture:           "crostiniBookworm",
+				Timeout:           10 * time.Minute,
+			}, {
+				Name:              "baguette_stable",
+				ExtraHardwareDeps: crostini.CrostiniOptimalPerf,
+				Fixture:           fixture.BaguettePolicy,
 				Timeout:           10 * time.Minute,
 			},
 		},
@@ -118,7 +126,9 @@ func OOMEvent(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to get baseline for histogram: ", err)
 	}
 
-	if err := checkDbusSignal(ctx, cont); err != nil {
+	isBaguette := strings.Contains(s.TestName(), "baguette")
+
+	if err := checkDbusSignal(ctx, cont, isBaguette); err != nil {
 		s.Fatal("Didn't get an error signal for OOM process: ", err)
 	}
 
@@ -126,12 +136,12 @@ func OOMEvent(ctx context.Context, s *testing.State) {
 		s.Fatal("Could not get updated histogram: ", err)
 	}
 
-	if err := checkCrashReport(ctx, s.OutDir()); err != nil {
+	if err := checkCrashReport(ctx, s.OutDir(), isBaguette); err != nil {
 		s.Fatal("Could not find crash report: ", err)
 	}
 }
 
-func checkCrashReport(ctx context.Context, outDir string) error {
+func checkCrashReport(ctx context.Context, outDir string, isBaguette bool) error {
 	testing.ContextLog(ctx, "Checking for expected crash reports")
 
 	daemonStorePaths, err := crash.GetDaemonStoreCrashDirs(ctx)
@@ -153,23 +163,30 @@ func checkCrashReport(ctx context.Context, outDir string) error {
 
 	testing.ContextLog(ctx, "Checking for expected metadata signature")
 
-	fileNamesToRegexps := map[string]string{
-		metaFiles[0]: sigRegexp,
-		logFiles[0]:  logRegexp,
+	type fileCheck struct {
+		fileName   string
+		fileRegexp string
+	}
+	checks := []fileCheck{
+		{fileName: metaFiles[0], fileRegexp: sigRegexp},
+		{fileName: logFiles[0], fileRegexp: logRegexp},
+	}
+	if isBaguette {
+		checks = append(checks, fileCheck{fileName: metaFiles[0], fileRegexp: baguetteVMTypeRegexp})
 	}
 
-	for fileName, fileRegexp := range fileNamesToRegexps {
-		fileData, err := os.ReadFile(fileName)
+	for _, c := range checks {
+		fileData, err := os.ReadFile(c.fileName)
 		if err != nil {
-			return errors.Wrapf(err, "failed to read the file %v", fileName)
+			return errors.Wrapf(err, "failed to read the file %v", c.fileName)
 		}
-		if re := regexp.MustCompile(fileRegexp); !re.Match(fileData) {
+		if re := regexp.MustCompile(c.fileRegexp); !re.Match(fileData) {
 			// To ease debugging in automated environments, save files to a convenient-to-debug
 			// location if we don't find the expected content.
 			if err := crash.MoveFilesToOut(ctx, outDir, append(logFiles, metaFiles...)...); err != nil {
 				testing.ContextLogf(ctx, "Failed to move crash files to out directory: %q", err)
 			}
-			return errors.Errorf("did not find expected line in file %v, expected: %q", fileName, fileRegexp)
+			return errors.Errorf("did not find expected line in file %v, expected: %q", c.fileName, c.fileRegexp)
 		}
 	}
 
@@ -217,7 +234,7 @@ func checkOOMHistogram(ctx context.Context, tconn *chrome.TestConn, histogram *h
 	return nil
 }
 
-func checkDbusSignal(ctx context.Context, container *vm.Container) (resultError error) {
+func checkDbusSignal(ctx context.Context, container *vm.Container, isBaguette bool) (resultError error) {
 	match := dbusutil.MatchSpec{
 		Type:      "signal",
 		Path:      oomAnomalyEventServicePath,
@@ -243,7 +260,15 @@ func checkDbusSignal(ctx context.Context, container *vm.Container) (resultError 
 	// print at least one line at a time. Since /dev/zero by definition has no
 	// newlines, the memory of the process should expand until eventually the
 	// kernel will be forced to kill it.
-	cmd := container.VM.Command(ctx, "tail", "/dev/zero")
+	var cmd *testexec.Cmd
+	if isBaguette {
+		// Isolate tail in a transient user scope so systemd's default
+		// OOMPolicy on cros-garcon.service does not kill garcon/vshd before
+		// vsh_forwarder relays the SIGKILL exit status.
+		cmd = container.Command(ctx, "systemd-run", "--user", "--scope", "tail", "/dev/zero")
+	} else {
+		cmd = container.VM.Command(ctx, "tail", "/dev/zero")
+	}
 	code, extracted := testexec.ExitCode(cmd.Run())
 	if !extracted {
 		return errors.New("failed to extract exit code from running tail")

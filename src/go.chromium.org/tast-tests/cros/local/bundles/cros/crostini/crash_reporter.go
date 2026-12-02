@@ -13,17 +13,22 @@ import (
 	"syscall"
 	"time"
 
+	"go.chromium.org/tast-tests/cros/common/fixture"
 	"go.chromium.org/tast-tests/cros/common/testexec"
 	"go.chromium.org/tast-tests/cros/local/crash"
 	"go.chromium.org/tast-tests/cros/local/crostini"
+	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/testing"
 	"golang.org/x/sys/unix"
 )
 
 const (
-	boardRegexp = "board=(tatl|tael)"
-	osRegexp    = "upload_var_vm_os_release=.*Debian GNU/Linux.*"
+	boardRegexp         = "board=(tatl|tael)"
+	osRegexp            = "upload_var_vm_os_release=.*Debian GNU/Linux.*"
+	baguetteExecRegexp  = "(?m)^exec_name=port_listener$"
+	baguetteTypeRegexp  = "(?m)^upload_var_vm_type=baguette$"
+	baguetteTestService = "cros-port-listener.service"
 )
 
 func init() {
@@ -48,6 +53,11 @@ func init() {
 				ExtraSoftwareDeps: []string{"dlc"},
 				ExtraHardwareDeps: crostini.CrostiniOptimalPerf,
 				Fixture:           "crostiniBookworm",
+				Timeout:           7 * time.Minute,
+			}, {
+				Name:              "baguette_stable",
+				ExtraHardwareDeps: crostini.CrostiniOptimalPerf,
+				Fixture:           fixture.BaguettePolicy,
 				Timeout:           7 * time.Minute,
 			},
 		},
@@ -86,22 +96,63 @@ func CrashReporter(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to get daemon store crash dir: ", err)
 	}
 
-	var cmd *testexec.Cmd
-	// Trigger a crash in the root namespace of the VM
-	if strings.Contains(s.TestName(), "baguette") {
-		cmd = pre.Cont.Command(ctx, "bash", "-c", "kill -s SIGABRT $$")
-	} else {
-		cmd = pre.Cont.VM.Command(ctx, "bash", "-c", "kill -s SIGABRT $$")
-	}
+	isBaguette := strings.Contains(s.TestName(), "baguette")
+	if isBaguette {
+		// Negative test: verify non-allowlisted user processes (like bash) are
+		// filtered out cleanly and do not emit vm_crash files.
+		filteredCmd := pre.Cont.Command(ctx, "bash", "-c", "kill -s SIGABRT $$")
+		if err := checkExitError(filteredCmd.Run()); err != nil {
+			filteredCmd.DumpLog(ctx)
+			s.Fatal("Failed to trigger filtered crash in Baguette VM: ", err)
+		}
+		s.Log("Triggered non-allowlisted bash crash in Baguette VM; confirming no crash report")
 
-	// Reverse the usual error checking pattern because this
-	// command is supposed to crash. Instead we check that the right
-	// error was encountered.
-	if err := checkExitError(cmd.Run()); err != nil {
-		cmd.DumpLog(ctx)
-		s.Fatal("Failed to trigger crash in VM: ", err)
+		var notFoundErr crash.RegexesNotFound
+		if unexpectedFiles, err := crash.WaitForCrashFiles(ctx, daemonStorePaths, []string{`vm_crash.*`}, crash.Timeout(10*time.Second)); err == nil {
+			if rmErr := crash.RemoveAllFiles(ctx, unexpectedFiles); rmErr != nil {
+				s.Log("Failed to clean up unexpected crash files: ", rmErr)
+			}
+			s.Fatal("Unexpected crash files generated for non-allowlisted Baguette process: ", unexpectedFiles)
+		} else if !errors.As(err, &notFoundErr) {
+			s.Fatal("Failed while checking for unexpected crash files: ", err)
+		}
+
+		// Positive test: crash an allowlisted, auto-restarting guest service.
+		if err := pre.Cont.Command(ctx, "sudo", "systemctl", "is-active", "--quiet", baguetteTestService).Run(testexec.DumpLogOnError); err != nil {
+			s.Fatalf("%s is not active before crash test: %v", baguetteTestService, err)
+		}
+		// Reserve time for systemd recovery so the shared fixture stays healthy
+		// even if crash verification fails.
+		cleanupCtx := ctx
+		var cancel context.CancelFunc
+		ctx, cancel = ctxutil.Shorten(ctx, 15*time.Second)
+		defer cancel()
+
+		s.Logf("Triggering SIGABRT on %s", baguetteTestService)
+		if err := pre.Cont.Command(ctx, "sudo", "systemctl", "kill", "--kill-who=main", "-s", "SIGABRT", baguetteTestService).Run(testexec.DumpLogOnError); err != nil {
+			s.Fatalf("Failed to kill %s with SIGABRT: %v", baguetteTestService, err)
+		}
+		defer func() {
+			// Confirm systemd restarted cros-port-listener.service cleanly.
+			if err := testing.Poll(cleanupCtx, func(ctx context.Context) error {
+				return pre.Cont.Command(ctx, "sudo", "systemctl", "is-active", "--quiet", baguetteTestService).Run()
+			}, &testing.PollOptions{Timeout: 15 * time.Second}); err != nil {
+				s.Errorf("%s did not become active again after crash: %v", baguetteTestService, err)
+			}
+		}()
+	} else {
+		// Trigger a crash in the root namespace of the VM
+		cmd := pre.Cont.VM.Command(ctx, "bash", "-c", "kill -s SIGABRT $$")
+
+		// Reverse the usual error checking pattern because this
+		// command is supposed to crash. Instead we check that the right
+		// error was encountered.
+		if err := checkExitError(cmd.Run()); err != nil {
+			cmd.DumpLog(ctx)
+			s.Fatal("Failed to trigger crash in VM: ", err)
+		}
+		s.Log("Triggered a crash in the VM")
 	}
-	s.Log("Triggered a crash in the VM")
 
 	files, err := crash.WaitForCrashFiles(ctx, daemonStorePaths,
 		[]string{`vm_crash.*\.meta`,
@@ -117,11 +168,14 @@ func CrashReporter(ctx context.Context, s *testing.State) {
 	if err != nil {
 		s.Fatal("Failed to read metadata file: ", err)
 	}
-	if re := regexp.MustCompile(boardRegexp); !re.Match(metaData) {
-		s.Fatalf("Did not find expected line %q in metadata file", boardRegexp)
+	expectedRegexps := []string{boardRegexp, osRegexp}
+	if isBaguette {
+		expectedRegexps = append(expectedRegexps, baguetteExecRegexp, baguetteTypeRegexp)
 	}
-	if re := regexp.MustCompile(osRegexp); !re.Match(metaData) {
-		s.Fatalf("Did not find expected line %q in metadata file", osRegexp)
+	for _, expr := range expectedRegexps {
+		if re := regexp.MustCompile(expr); !re.Match(metaData) {
+			s.Fatalf("Did not find expected line %q in metadata file", expr)
+		}
 	}
 
 	// If the crash report files were as expected, delete

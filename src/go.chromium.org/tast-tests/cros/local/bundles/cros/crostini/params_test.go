@@ -52,8 +52,7 @@ var standardTests = map[string]testOptions{
 	"command_ps.go":                     {foundation: true},
 	"command_vim.go":                    {foundation: true},
 	"copy_files_to_linux_files.go":      {},
-	// TODO(b/377716353): crash_reporter PoC exists for baguette, but requires more filtering.
-	"crash_reporter.go": {skipBaguette: true},
+	"crash_reporter.go":                 {},
 	// TODO(b/377716353): drag_drop seems to fail on just the last test in baguette, skip for now and debug more later
 	"drag_drop.go":       {timeout: 14 * time.Minute, foundation: true, extraAttr: []string{"informational"}, skipBaguette: true},
 	"files_app_watch.go": {},
@@ -66,14 +65,13 @@ var standardTests = map[string]testOptions{
 	"no_access_to_downloads.go": {},
 	"no_shared_folder.go":       {},
 	"notify.go":                 {skipBaguette: true},
-	// OomEvent test was for crostini data-collection, no need in baguette.
-	"oom_event.go":             {timeout: 10 * time.Minute, skipBaguette: true},
-	"open_with_terminal.go":    {},
-	"pulse_audio_basic.go":     {},
-	"remove_cancel.go":         {foundation: true},
-	"remove_ok.go":             {foundation: true},
-	"resize_backup_restore.go": {timeout: 15 * time.Minute},
-	"resize_cancel.go":         {},
+	"oom_event.go":              {timeout: 10 * time.Minute},
+	"open_with_terminal.go":     {},
+	"pulse_audio_basic.go":      {},
+	"remove_cancel.go":          {foundation: true},
+	"remove_ok.go":              {foundation: true},
+	"resize_backup_restore.go":  {timeout: 15 * time.Minute},
+	"resize_cancel.go":          {},
 	// TODO(b/442664131): Re-enable once the ResetAutomation is available for MV3.
 	"resize_ok.go":                 {skipBaguette: true},
 	"resize_restart.go":            {skipBaguette: true},
