@@ -92,11 +92,11 @@ func (r *RollbackState) UnmarshalerEctool(data []byte) error {
 	state.RWVersion = rwVersion
 
 	if secretInitializedStr, ok := rollbackInfoMap["Secret initialized"]; ok {
-		secretInitialized, err := strconv.Atoi(secretInitializedStr)
+		secretInitialized, err := strconv.ParseBool(secretInitializedStr)
 		if err != nil {
 			return errors.Wrap(err, "failed to convert secret initialized")
 		}
-		if secretInitialized != 0 {
+		if secretInitialized {
 			state.SecretInitialized = SecretInitializedTrue
 		} else {
 			state.SecretInitialized = SecretInitializedFalse

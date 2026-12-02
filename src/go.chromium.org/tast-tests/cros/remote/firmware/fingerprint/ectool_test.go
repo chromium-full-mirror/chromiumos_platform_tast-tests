@@ -4,7 +4,10 @@
 
 package fingerprint
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+)
 
 func TestRollbackStateV0EctoolUnmarshaler(t *testing.T) {
 	// Note that the following test string is not exactly what ectool would
@@ -27,47 +30,76 @@ func TestRollbackStateV0EctoolUnmarshaler(t *testing.T) {
 	}
 }
 
-func TestRollbackStateV1EctoolUnmarshalerSecretInitialized(t *testing.T) {
-	// Note that the following test string is not exactly what ectool would
-	// emit, since it contains tabs at the beginning of each line and includes
-	// a few extra newlines. These tabs and newlines are purely consmetic.
-	var out = []byte(`
+func TestRollbackStateV1EctoolUnmarshaler(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		val     string
+		want    SecretInitializedStatus
+		wantErr bool
+	}{
+		{
+			name: "numeric_one",
+			val:  "1",
+			want: SecretInitializedTrue,
+		},
+		{
+			name: "numeric_zero",
+			val:  "0",
+			want: SecretInitializedFalse,
+		},
+		{
+			name: "bool_true",
+			val:  "true",
+			want: SecretInitializedTrue,
+		},
+		{
+			name: "bool_false",
+			val:  "false",
+			want: SecretInitializedFalse,
+		},
+		{
+			name:    "invalid_value",
+			val:     "maybe",
+			wantErr: true,
+		},
+		{
+			name:    "numeric_non_bool",
+			val:     "2",
+			wantErr: true,
+		},
+		{
+			name:    "empty_value",
+			val:     "",
+			wantErr: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Note that the following test string is not exactly what ectool would
+			// emit, since it contains tabs at the beginning of each line and includes
+			// a few extra newlines. These tabs and newlines are purely cosmetic.
+			out := []byte(fmt.Sprintf(`
 	Rollback block id:    19
 	Rollback min version: 0
 	RW rollback version:  255
-	Secret initialized:   1
-	`)
-	var rExpect = RollbackState{BlockID: 19, MinVersion: 0, RWVersion: 255, SecretInitialized: SecretInitializedTrue}
+	Secret initialized:   %s
+	`, tc.val))
+			rExpect := RollbackState{BlockID: 19, MinVersion: 0, RWVersion: 255, SecretInitialized: tc.want}
 
-	var r RollbackState
-	if err := r.UnmarshalerEctool(out); err != nil {
-		t.Fatal("Failed to unmarshal: ", err)
-	}
-
-	if r != rExpect {
-		t.Fatalf("Unmarshaled rollback block %+v doesn't match expected block %+v.", r, rExpect)
-	}
-}
-
-func TestRollbackStateV1EctoolUnmarshalerSecretNotInitialized(t *testing.T) {
-	// Note that the following test string is not exactly what ectool would
-	// emit, since it contains tabs at the beginning of each line and includes
-	// a few extra newlines. These tabs and newlines are purely consmetic.
-	var out = []byte(`
-	Rollback block id:    19
-	Rollback min version: 0
-	RW rollback version:  255
-	Secret initialized:   0
-	`)
-	var rExpect = RollbackState{BlockID: 19, MinVersion: 0, RWVersion: 255, SecretInitialized: SecretInitializedFalse}
-
-	var r RollbackState
-	if err := r.UnmarshalerEctool(out); err != nil {
-		t.Fatal("Failed to unmarshal: ", err)
-	}
-
-	if r != rExpect {
-		t.Fatalf("Unmarshaled rollback block %+v doesn't match expected block %+v.", r, rExpect)
+			var r RollbackState
+			err := r.UnmarshalerEctool(out)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("UnmarshalerEctool(%q) succeeded with %+v, want error", tc.val, r)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("UnmarshalerEctool(%q) returned unexpected error: %v", tc.val, err)
+			}
+			if r != rExpect {
+				t.Errorf("UnmarshalerEctool(%q) = %+v, want %+v", tc.val, r, rExpect)
+			}
+		})
 	}
 }
 
