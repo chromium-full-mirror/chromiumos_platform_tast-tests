@@ -12,6 +12,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"slices"
 	"sync"
 	gotesting "testing"
 	"time"
@@ -19,6 +21,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"go.chromium.org/tast-tests/cros/common/servo"
+	"go.chromium.org/tast/core/errors"
 )
 
 type fakeServod struct {
@@ -373,6 +376,447 @@ func TestIsBatteryLessUSBCTCPC(t *gotesting.T) {
 			}
 			if got := isBatteryLessUSBCTCPC(tc.sysfs, tc.psi, tc.pdChipInfo); got != tc.wantTCPC {
 				t.Errorf("isBatteryLessUSBCTCPC() = %v, want %v", got, tc.wantTCPC)
+			}
+		})
+	}
+}
+
+func TestECUARTPromptRegexp(t *gotesting.T) {
+	re, err := regexp.Compile(ecUARTPromptRegexp)
+	if err != nil {
+		t.Fatalf("regexp.Compile(%q) failed: %v", ecUARTPromptRegexp, err)
+	}
+	cases := []struct {
+		name  string
+		input string
+		want  bool
+	}{
+		{name: "legacy_prompt", input: "> ", want: true},
+		{name: "legacy_prompt_after_crlf", input: "\r\n> ", want: true},
+		{name: "legacy_prompt_interleaved_log", input: "[> 249.533169 HC 0x08]\r\n", want: true},
+		{name: "zephyr_ec_prompt", input: "ec:~> ", want: true},
+		{name: "zephyr_ec_tokenized_prompt", input: "ec:> ", want: true},
+		{name: "older_zephyr_ec_prompt", input: "ec:~$ ", want: true},
+		{name: "older_zephyr_ec_tokenized_prompt", input: "ec:$ ", want: true},
+		{name: "zephyr_uart_prompt", input: "uart:~$ ", want: true},
+		{name: "zephyr_uart_tokenized_prompt", input: "uart:$ ", want: true},
+		{name: "zephyr_uart_gt_prompt", input: "uart:~> ", want: true},
+		{name: "power_state_arrow", input: "[0.252902 power state 5 = G3->S5]\r\n", want: false},
+		{name: "zephyr_dbg_log_and_arrow", input: "[00:10:01.100,000] <dbg> ap_pwrseq: Power state: S0 --> S0S0ix\r\n", want: false},
+		{name: "zephyr_inf_log", input: "[00:00:01.234,000] <inf> kb: init\r\n", want: false},
+		{name: "zephyr_wrn_log", input: "[00:00:02.000,000] <wrn> usb: retry\r\n", want: false},
+		{name: "zephyr_err_log", input: "[00:00:03.000,000] <err> ec: timeout\r\n", want: false},
+		{name: "fat_arrow", input: "a => b", want: false},
+		{name: "gte_operator", input: "a >= b", want: false},
+		{name: "shift_operator", input: "a >> b", want: false},
+		{name: "gt_operator", input: "a > b", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *gotesting.T) {
+			if got := re.MatchString(tc.input); got != tc.want {
+				t.Errorf("regexp(%q).MatchString(%q) = %v, want %v", ecUARTPromptRegexp, tc.input, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestClearECSimulatedKeys(t *gotesting.T) {
+	const (
+		wantQueryRegexp   = `['kbpress', '([\\s\\S]*?)(?:(?:^|[\\r\\n\\[])>(?:[^>]|$)|(?:ec|uart):~?[>$])']`
+		wantReleaseRegexp = `['kbpress 0 2 0', '(?:^|[\\r\\n\\[])>(?:[^>]|$)|(?:ec|uart):~?[>$]']`
+		wantSecondRegexp  = `['kbpress 2 4 0', '(?:^|[\\r\\n\\[])>(?:[^>]|$)|(?:ec|uart):~?[>$]']`
+	)
+
+	t.Run("no_stuck_keys_with_expired_context", func(t *gotesting.T) {
+		fs := newFakeServod(map[string]string{
+			string(servo.SupportCrosECComm): "yes",
+			string(servo.ECUARTRegexp):      "None",
+			string(servo.ECUARTCmd):         "None",
+		})
+		fs.onSet = func(ctrl, val string, controls map[string]string) error {
+			if ctrl == string(servo.ECUARTCmd) && val == "kbpress" {
+				controls[ctrl] = `['kbpress', ('\r\nSimulated keys:\r\n>', '\r\nSimulated keys:\r')]`
+				return nil
+			}
+			controls[ctrl] = val
+			return nil
+		}
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		h.Config = &Config{
+			ChromeEC:     true,
+			ECCapability: []ECCapability{ECKeyboard},
+		}
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+		defer h.CloseServo(t.Context())
+
+		// Even with an already-expired caller context, cleanup must still query keys.
+		expiredCtx, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+		defer cancel()
+		if err := h.ClearECSimulatedKeys(expiredCtx); err != nil {
+			t.Fatalf("ClearECSimulatedKeys() failed: %v", err)
+		}
+
+		fs.mu.Lock()
+		gotLog := append([]string(nil), fs.setLog...)
+		fs.mu.Unlock()
+
+		wantLog := []string{
+			string(servo.ECUARTRegexp) + ":" + wantQueryRegexp,
+			string(servo.ECUARTCmd) + ":kbpress",
+			string(servo.ECUARTRegexp) + ":None",
+		}
+		if diff := cmp.Diff(wantLog, gotLog); diff != "" {
+			t.Errorf("ClearECSimulatedKeys() servod set log mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("releases_each_stuck_key", func(t *gotesting.T) {
+		fs := newFakeServod(map[string]string{
+			string(servo.SupportCrosECComm): "yes",
+			string(servo.ECUARTRegexp):      "None",
+			string(servo.ECUARTCmd):         "None",
+		})
+		fs.onSet = func(ctrl, val string, controls map[string]string) error {
+			if ctrl == string(servo.ECUARTCmd) {
+				switch val {
+				case "kbpress":
+					// Include an interleaved EC log line to verify only "\t<col> <row>" lines are parsed.
+					controls[ctrl] = `['kbpress', ('\r\n[12.345 KB extra IRQ]\r\nSimulated keys:\r\n\t0 2\r\n[12.437 KB extra IRQ]\r\n\t2 4\r\n>', '\r\n[12.345 KB extra IRQ]\r\nSimulated keys:\r\n\t0 2\r\n[12.437 KB extra IRQ]\r\n\t2 4\r')]`
+				case "kbpress 0 2 0":
+					controls[ctrl] = `['kbpress 0 2 0', '\n>']`
+				case "kbpress 2 4 0":
+					controls[ctrl] = `['kbpress 2 4 0', '\n>']`
+				}
+				return nil
+			}
+			controls[ctrl] = val
+			return nil
+		}
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		h.Config = &Config{
+			ChromeEC:     true,
+			ECCapability: []ECCapability{ECKeyboard},
+		}
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+		defer h.CloseServo(t.Context())
+
+		if err := h.ClearECSimulatedKeys(t.Context()); err != nil {
+			t.Fatalf("ClearECSimulatedKeys() failed: %v", err)
+		}
+
+		fs.mu.Lock()
+		gotLog := append([]string(nil), fs.setLog...)
+		fs.mu.Unlock()
+
+		wantLog := []string{
+			string(servo.ECUARTRegexp) + ":" + wantQueryRegexp,
+			string(servo.ECUARTCmd) + ":kbpress",
+			string(servo.ECUARTRegexp) + ":None",
+			string(servo.ECUARTRegexp) + ":" + wantReleaseRegexp,
+			string(servo.ECUARTCmd) + ":kbpress 0 2 0",
+			string(servo.ECUARTRegexp) + ":None",
+			string(servo.ECUARTRegexp) + ":" + wantSecondRegexp,
+			string(servo.ECUARTCmd) + ":kbpress 2 4 0",
+			string(servo.ECUARTRegexp) + ":None",
+		}
+		if diff := cmp.Diff(wantLog, gotLog); diff != "" {
+			t.Errorf("ClearECSimulatedKeys() servod set log mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("pre_2025_zephyr_wrong_param_count_is_clean_noop", func(t *gotesting.T) {
+		fs := newFakeServod(map[string]string{
+			string(servo.SupportCrosECComm): "yes",
+			string(servo.ECUARTRegexp):      "None",
+			string(servo.ECUARTCmd):         "None",
+		})
+		fs.onSet = func(ctrl, val string, controls map[string]string) error {
+			if ctrl == string(servo.ECUARTCmd) && val == "kbpress" {
+				controls[ctrl] = `['kbpress', ('\r\nkbpress: wrong parameter count\r\nec:>', '\r\nkbpress: wrong parameter count\r\n')]`
+				return nil
+			}
+			controls[ctrl] = val
+			return nil
+		}
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		h.Config = &Config{
+			ChromeEC:     true,
+			ECCapability: []ECCapability{ECKeyboard},
+		}
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+		defer h.CloseServo(t.Context())
+
+		if err := h.ClearECSimulatedKeys(t.Context()); err != nil {
+			t.Fatalf("ClearECSimulatedKeys() returned unexpected error on pre-2025 Zephyr EC: %v", err)
+		}
+
+		fs.mu.Lock()
+		gotLog := append([]string(nil), fs.setLog...)
+		fs.mu.Unlock()
+
+		wantLog := []string{
+			string(servo.ECUARTRegexp) + ":" + wantQueryRegexp,
+			string(servo.ECUARTCmd) + ":kbpress",
+			string(servo.ECUARTRegexp) + ":None",
+		}
+		if diff := cmp.Diff(wantLog, gotLog); diff != "" {
+			t.Errorf("ClearECSimulatedKeys() servod set log mismatch (-want +got):\n%s", diff)
+		}
+	})
+}
+
+func TestClearECSimulatedKeysNoOp(t *gotesting.T) {
+	cases := []struct {
+		name          string
+		cfg           *Config
+		supportCrosEC string
+		nilServo      bool
+	}{
+		{
+			name:          "nil_servo",
+			cfg:           &Config{ChromeEC: true, ECCapability: []ECCapability{ECKeyboard}},
+			supportCrosEC: "yes",
+			nilServo:      true,
+		},
+		{
+			name:          "nil_config",
+			supportCrosEC: "yes",
+		},
+		{
+			name:          "no_chrome_ec",
+			cfg:           &Config{ChromeEC: false, ECCapability: []ECCapability{ECKeyboard}},
+			supportCrosEC: "yes",
+		},
+		{
+			name:          "no_ec_keyboard_capability",
+			cfg:           &Config{ChromeEC: true, ECCapability: []ECCapability{ECX86}},
+			supportCrosEC: "yes",
+		},
+		{
+			name:          "ec_comm_unsupported",
+			cfg:           &Config{ChromeEC: true, ECCapability: []ECCapability{ECKeyboard}},
+			supportCrosEC: "no",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *gotesting.T) {
+			fs := newFakeServod(map[string]string{
+				string(servo.SupportCrosECComm): tc.supportCrosEC,
+			})
+			defer fs.close()
+
+			h := NewHelperWithoutDUT("", fs.spec(), "", "")
+			h.Config = tc.cfg
+			if !tc.nilServo {
+				if err := h.RequireServo(t.Context()); err != nil {
+					t.Fatalf("RequireServo failed: %v", err)
+				}
+				defer h.CloseServo(t.Context())
+			}
+
+			if err := h.ClearECSimulatedKeys(t.Context()); err != nil {
+				t.Fatalf("ClearECSimulatedKeys() returned unexpected error: %v", err)
+			}
+
+			fs.mu.Lock()
+			gotLog := append([]string(nil), fs.setLog...)
+			fs.mu.Unlock()
+			if len(gotLog) != 0 {
+				t.Errorf("ClearECSimulatedKeys() servod set calls = %v, want empty", gotLog)
+			}
+		})
+	}
+}
+
+func TestClearECSimulatedKeysError(t *gotesting.T) {
+	t.Run("kbpress_query_fault", func(t *gotesting.T) {
+		fs := newFakeServod(map[string]string{
+			string(servo.SupportCrosECComm): "yes",
+			string(servo.ECUARTRegexp):      "None",
+			string(servo.ECUARTCmd):         "None",
+		})
+		fs.faultOn[string(servo.ECUARTCmd)+":kbpress"] = true
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		h.Config = &Config{
+			ChromeEC:     true,
+			ECCapability: []ECCapability{ECKeyboard},
+		}
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+		defer h.CloseServo(t.Context())
+
+		if err := h.ClearECSimulatedKeys(t.Context()); err == nil {
+			t.Error("ClearECSimulatedKeys() = nil, want error when kbpress faults")
+		}
+
+		fs.mu.Lock()
+		gotRegexp := fs.controls[string(servo.ECUARTRegexp)]
+		fs.mu.Unlock()
+		if gotRegexp != "None" {
+			t.Errorf("ClearECSimulatedKeys() left ec_uart_regexp = %q, want %q", gotRegexp, "None")
+		}
+	})
+
+	t.Run("release_fault_still_attempts_remaining_keys", func(t *gotesting.T) {
+		fs := newFakeServod(map[string]string{
+			string(servo.SupportCrosECComm): "yes",
+			string(servo.ECUARTRegexp):      "None",
+			string(servo.ECUARTCmd):         "None",
+		})
+		fs.faultOn[string(servo.ECUARTCmd)+":kbpress 0 2 0"] = true
+		fs.onSet = func(ctrl, val string, controls map[string]string) error {
+			if ctrl == string(servo.ECUARTCmd) {
+				switch val {
+				case "kbpress":
+					controls[ctrl] = `['kbpress', ('\r\nSimulated keys:\r\n\t0 2\r\n\t2 4\r\n>', '\r\nSimulated keys:\r\n\t0 2\r\n\t2 4\r')]`
+				case "kbpress 2 4 0":
+					controls[ctrl] = `['kbpress 2 4 0', '\n>']`
+				}
+				return nil
+			}
+			controls[ctrl] = val
+			return nil
+		}
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		h.Config = &Config{
+			ChromeEC:     true,
+			ECCapability: []ECCapability{ECKeyboard},
+		}
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+		defer h.CloseServo(t.Context())
+
+		if err := h.ClearECSimulatedKeys(t.Context()); err == nil {
+			t.Error("ClearECSimulatedKeys() = nil, want error when first release faults")
+		}
+
+		fs.mu.Lock()
+		gotLog := append([]string(nil), fs.setLog...)
+		gotRegexp := fs.controls[string(servo.ECUARTRegexp)]
+		fs.mu.Unlock()
+		if !slices.Contains(gotLog, string(servo.ECUARTCmd)+":kbpress 2 4 0") {
+			t.Errorf("ClearECSimulatedKeys() servod set log = %v, want remaining key release", gotLog)
+		}
+		if gotRegexp != "None" {
+			t.Errorf("ClearECSimulatedKeys() left ec_uart_regexp = %q, want %q", gotRegexp, "None")
+		}
+	})
+
+	t.Run("support_cros_ec_comm_fault", func(t *gotesting.T) {
+		fs := newFakeServod(map[string]string{})
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		h.Config = &Config{
+			ChromeEC:     true,
+			ECCapability: []ECCapability{ECKeyboard},
+		}
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+		defer h.CloseServo(t.Context())
+
+		if err := h.ClearECSimulatedKeys(t.Context()); err == nil {
+			t.Error("ClearECSimulatedKeys() = nil, want error when support_cros_ec_comm fails")
+		}
+
+		fs.mu.Lock()
+		gotLog := append([]string(nil), fs.setLog...)
+		fs.mu.Unlock()
+		if len(gotLog) != 0 {
+			t.Errorf("ClearECSimulatedKeys() servod set calls = %v, want empty", gotLog)
+		}
+	})
+}
+
+func TestRunBypasserUntilDUTConnectedClearsSimulatedKeys(t *gotesting.T) {
+	bypasserErr := errors.New("bypasser failed")
+	cases := []struct {
+		name           string
+		repeatBypasser bool
+		faultClear     bool
+	}{
+		{name: "single_shot_clears_on_error", repeatBypasser: false},
+		{name: "repeat_clears_on_poll_timeout", repeatBypasser: true},
+		{name: "clear_failure_does_not_mask_bypasser_error", repeatBypasser: false, faultClear: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *gotesting.T) {
+			fs := newFakeServod(map[string]string{
+				string(servo.SupportCrosECComm): "yes",
+				string(servo.ECUARTRegexp):      "None",
+				string(servo.ECUARTCmd):         "None",
+			})
+			fs.onSet = func(ctrl, val string, controls map[string]string) error {
+				if ctrl == string(servo.ECUARTCmd) {
+					switch val {
+					case "kbpress":
+						controls[ctrl] = `['kbpress', ('\r\nSimulated keys:\r\n\t0 2\r\n>', '\r\nSimulated keys:\r\n\t0 2\r')]`
+					case "kbpress 0 2 0":
+						controls[ctrl] = `['kbpress 0 2 0', '\n>']`
+					}
+					return nil
+				}
+				controls[ctrl] = val
+				return nil
+			}
+			if tc.faultClear {
+				fs.faultOn[string(servo.ECUARTCmd)+":kbpress"] = true
+			}
+			defer fs.close()
+
+			h := NewHelperWithoutDUT("", fs.spec(), "", "")
+			h.Config = &Config{
+				ChromeEC:     true,
+				ECCapability: []ECCapability{ECKeyboard},
+			}
+			if err := h.RequireServo(t.Context()); err != nil {
+				t.Fatalf("RequireServo failed: %v", err)
+			}
+			defer h.CloseServo(t.Context())
+
+			ms := &ModeSwitcher{Helper: h}
+			err := ms.RunBypasserUntilDUTConnected(t.Context(), RunBypasser{
+				BypasserMethod: func(context.Context) error {
+					return bypasserErr
+				},
+				RepeatBypasser:        tc.repeatBypasser,
+				WaitUntilDUTConnected: 50 * time.Millisecond,
+			})
+			if !errors.Is(err, bypasserErr) {
+				t.Errorf("RunBypasserUntilDUTConnected() error = %v, want %v", err, bypasserErr)
+			}
+
+			fs.mu.Lock()
+			gotLog := append([]string(nil), fs.setLog...)
+			fs.mu.Unlock()
+			wantCmd := string(servo.ECUARTCmd) + ":kbpress"
+			if !slices.Contains(gotLog, wantCmd) {
+				t.Errorf("RunBypasserUntilDUTConnected() servod set log = %v, want entry %q", gotLog, wantCmd)
+			}
+			if !tc.faultClear {
+				wantRelease := string(servo.ECUARTCmd) + ":kbpress 0 2 0"
+				if !slices.Contains(gotLog, wantRelease) {
+					t.Errorf("RunBypasserUntilDUTConnected() servod set log = %v, want entry %q", gotLog, wantRelease)
+				}
 			}
 		})
 	}

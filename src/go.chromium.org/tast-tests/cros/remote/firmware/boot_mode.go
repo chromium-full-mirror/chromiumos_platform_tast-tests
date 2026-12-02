@@ -1079,6 +1079,13 @@ type RunBypasser struct {
 // once to boot up the DUT, based on the specified controls in runBypasser.
 func (ms *ModeSwitcher) RunBypasserUntilDUTConnected(ctx context.Context, params RunBypasser) error {
 	h := ms.Helper
+	// Clear any simulated EC key left latched if a bypasser keypress was
+	// interrupted by a transient CCD USB disconnect.
+	defer func() {
+		if err := h.ClearECSimulatedKeys(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to clear simulated EC keys after bypasser: ", err)
+		}
+	}()
 	waitConnectOpt := []WaitConnectOption{ResetEthernetDongle}
 	switch params.RepeatBypasser {
 	case true:

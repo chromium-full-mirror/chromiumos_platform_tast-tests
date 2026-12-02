@@ -1937,6 +1937,73 @@ func (h *Helper) ResetServoEthernetDongle(ctx context.Context) error {
 	return h.Servo.ToggleOffOn(resetCtx, servo.DutEthPwrEn)
 }
 
+const clearECSimulatedKeysTimeout = 10 * time.Second
+
+// ecUARTPromptRegexp matches an EC shell prompt (legacy "> " or interleaved
+// "[> ...", Zephyr "ec:~> ", older Zephyr "ec:~$ " / "uart:~$ ", including
+// with "~" stripped by ec3po detokenization) while ignoring "->" arrows and
+// Zephyr "<inf>"/"<dbg>" log tags.
+const ecUARTPromptRegexp = `(?:^|[\r\n\[])>(?:[^>]|$)|(?:ec|uart):~?[>$]`
+
+// ecSimulatedKeyLineRegexp matches a "\t<col> <row>" line printed by the
+// no-arg `kbpress` EC console command under "Simulated keys:".
+var ecSimulatedKeyLineRegexp = regexp.MustCompile("(?m)^\\t(\\d+)[ \\t]+(\\d+)[ \\t\\r]*$")
+
+// ClearECSimulatedKeys queries latched simulated EC keypresses via `kbpress`
+// and releases each listed key with `kbpress <col> <row> 0`. It uses a bounded
+// detached context so cleanup still runs when a caller's context has expired,
+// and is a no-op when servo or firmware config is uninitialized, the DUT has no
+// ChromeEC keyboard, or EC console communication is unavailable.
+func (h *Helper) ClearECSimulatedKeys(ctx context.Context) error {
+	if h.Servo == nil || h.Config == nil || !h.Config.ChromeEC || !h.Config.HasECCapability(ECKeyboard) {
+		return nil
+	}
+	clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), clearECSimulatedKeysTimeout)
+	defer cancel()
+	supportCrosEC, err := h.Servo.GetString(clearCtx, servo.SupportCrosECComm)
+	if err != nil {
+		return errors.Wrapf(err, "checking %s", servo.SupportCrosECComm)
+	}
+	if supportCrosEC != "yes" {
+		return nil
+	}
+	// Query latched keys via no-arg `kbpress` and release each listed
+	// coordinate explicitly with `kbpress <col> <row> 0`. This works on both
+	// post-2025 ECs and pre-2025 legacy ECs (where `kbpress clear` is a silent
+	// no-op), while pre-2025 Zephyr keyboard_input ECs reply with "wrong
+	// parameter count" and return cleanly. Require the echoed command before
+	// the shell prompt so a delayed prompt from PtyDriver._flush() cannot mask
+	// a dropped command during USB/CCD disconnects.
+	out, err := h.Servo.RunECCommandGetOutput(clearCtx, "kbpress", []string{
+		"kbpress",
+		`([\s\S]*?)(?:` + ecUARTPromptRegexp + `)`,
+	})
+	if err != nil {
+		return errors.Wrap(err, "running EC command 'kbpress'")
+	}
+	if len(out) < 2 || len(out[1]) < 2 {
+		return nil
+	}
+	_, afterHeader, hasHeader := strings.Cut(out[1][1], "Simulated keys:")
+	if !hasHeader {
+		return nil
+	}
+	matches := ecSimulatedKeyLineRegexp.FindAllStringSubmatch(afterHeader, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	var errs []error
+	for _, m := range matches {
+		col, row := m[1], m[2]
+		cmd := fmt.Sprintf("kbpress %s %s 0", col, row)
+		testing.ContextLogf(clearCtx, "Clearing stuck simulated EC key (col=%s, row=%s)", col, row)
+		if _, err := h.Servo.RunECCommandGetOutput(clearCtx, cmd, []string{cmd, ecUARTPromptRegexp}); err != nil {
+			errs = append(errs, errors.Wrapf(err, "running EC command %q", cmd))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // SaveCBMEMLogs saves the CBMEM logs from last boot-up.
 func (h *Helper) SaveCBMEMLogs(ctx context.Context, saveLogPath string, logType ...reporters.CBMEMLogType) error {
 	out, err := h.Reporter.GetCBMEMLogs(ctx, logType...)

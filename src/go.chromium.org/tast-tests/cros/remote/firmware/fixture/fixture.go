@@ -836,6 +836,13 @@ func restoreAPIfOffline(ctx context.Context, connected func(context.Context) boo
 
 // PostTest is called by the framework after each test to tear down changes PreTest made.
 func (i *bootModeImpl) PostTest(ctx context.Context, s *testing.FixtTestState) {
+	// Clear any simulated EC key left latched by the test so it cannot affect
+	// subsequent tests sharing this fixture.
+	defer func() {
+		if err := i.value.Helper.ClearECSimulatedKeys(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to clear simulated EC keys after test: ", err)
+		}
+	}()
 	if err := i.value.Helper.EnsureDUTBooted(ctx); err != nil {
 		s.Fatal("DUT is offline after test end: ", err)
 	}
@@ -901,6 +908,14 @@ func (i *bootModeImpl) TearDown(ctx context.Context, s *testing.FixtState) {
 			} else {
 				mode = common.BootModeUnspecified
 			}
+		}
+		// Clear any simulated EC key left latched by the test or teardown so it
+		// cannot persist across AP reboots into subsequent suites. Reconnect
+		// servod first in case CloseServo ran before an earlier TearDown error.
+		if err := i.value.Helper.RequireServo(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to reconnect to servod to clear simulated EC keys: ", err)
+		} else if err := i.value.Helper.ClearECSimulatedKeys(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to clear simulated EC keys during teardown: ", err)
 		}
 		ensureServoCharging(ctx, i.value, mode)
 	}(cleanupCtx)
