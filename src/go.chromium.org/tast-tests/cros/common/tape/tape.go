@@ -49,8 +49,9 @@ var ProvidedAccount = testing.RegisterVarString(
 // client is created with NewClient and holds a *http.Client struct with an oauth token
 // for authentication against the TAPE GCP.
 type client struct {
-	httpClient *http.Client
-	creds      []byte
+	httpClient    *http.Client
+	creds         []byte
+	fallbackPaths []string
 }
 
 // createTokenSource an oauth2.TokenSource from service account key credentials.
@@ -99,8 +100,9 @@ func parseProvidedAccount() (string, string, error) {
 	return parts[0], parts[1], nil
 }
 
-// NewClient creates a http client which provides the necessary oauth token to authenticate with the TAPE
-// GCP from the service account credentials in credsJSON.
+// NewClient creates an HTTP client that authenticates with TAPE using a
+// configured token, the supplied service account credentials in credsJSON, or
+// the host's metadata server.
 func NewClient(ctx context.Context, credsJSON []byte) (*client, error) {
 	if _, _, err := parseProvidedAccount(); err == nil {
 		return &client{}, nil
@@ -114,15 +116,24 @@ func NewClient(ctx context.Context, credsJSON []byte) (*client, error) {
 		return getClientFromToken(ctx, token)
 	}
 
-	// Return the Oauth client using the supplied credentials.
-	ts, err := createTokenSource(ctx, credsJSON)
+	if len(credsJSON) > 0 {
+		ts, err := createTokenSource(ctx, credsJSON)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to create token from json. If you are executing the test locally you have to pass an authentication token to tast, see go/tape-tast-doc#local-execution")
+		}
+		return &client{
+			httpClient: oauth2.NewClient(ctx, ts),
+			creds:      credsJSON,
+		}, nil
+	}
+
+	ts, err := hostTokenSource(ctx, nil)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to create token from json. If you are executing the test locally you have to pass an authentication token to tast, see go/tape-tast-doc#local-execution")
+		return nil, errors.Wrap(err, "failed to create token source. If you are executing the test locally you have to pass an authentication token to tast, see go/tape-tast-doc#local-execution")
 	}
 
 	return &client{
 		httpClient: oauth2.NewClient(ctx, ts),
-		creds:      credsJSON,
 	}, nil
 }
 
@@ -159,10 +170,17 @@ func (c *client) refreshClient(ctx context.Context) error {
 		return nil
 	}
 
-	// Create new Oauth client using the stored credentials.
-	ts, err := createTokenSource(ctx, c.creds)
-	if err != nil {
-		return errors.Wrap(err, "failed to create token from json")
+	var ts oauth2.TokenSource
+	if len(c.creds) > 0 {
+		ts, err = createTokenSource(ctx, c.creds)
+		if err != nil {
+			return errors.Wrap(err, "failed to create token from json")
+		}
+	} else {
+		ts, err = hostTokenSource(ctx, c.fallbackPaths)
+		if err != nil {
+			return errors.Wrap(err, "failed to refresh host token source")
+		}
 	}
 
 	c.httpClient = oauth2.NewClient(ctx, ts)

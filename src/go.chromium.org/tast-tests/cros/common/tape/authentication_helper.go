@@ -7,8 +7,13 @@ package tape
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"os"
+	"path/filepath"
+	"strings"
+	"time"
 
+	"cloud.google.com/go/compute/metadata"
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 
@@ -81,7 +86,7 @@ func (f *tapeBaseFixt) TearDown(ctx context.Context, s *testing.FixtState) {
 
 	// Remove the Token file.
 	if ProvidedAccount.Value() == "" {
-		if _, err := s.DUT().Conn().CommandContext(ctx, "rm", dutTokenFilePath).Output(); err != nil {
+		if _, err := s.DUT().Conn().CommandContext(ctx, "rm", "-f", dutTokenFilePath).Output(); err != nil {
 			s.Fatal("Failed to remove Token file: ", err)
 		}
 	}
@@ -96,6 +101,90 @@ func (f *tapeBaseFixt) PreTest(ctx context.Context, s *testing.FixtTestState) {
 	}
 }
 func (f *tapeBaseFixt) PostTest(ctx context.Context, s *testing.FixtTestState) {}
+
+const (
+	gceMetadataHostEnv = "GCE_METADATA_HOST"
+	// metadataTokenRefreshWindow is the cached lifetime for metadata OIDC tokens
+	// so oauth2.ReuseTokenSource refreshes them well before their 1h expiry.
+	metadataTokenRefreshWindow = 45 * time.Minute
+)
+
+// isOnGCE reports whether GCE or LUCI metadata is available. Overridden in unit tests.
+var isOnGCE = func() bool {
+	return os.Getenv(gceMetadataHostEnv) != "" || metadata.OnGCE()
+}
+
+// deprecatedServiceAccountPath is skipped by hostTokenSource so CloudBots and
+// VMLab switch to metadata server OIDC tokens immediately even while tape.yaml
+// or release branches still list service-account-chromeos.json. Overridden in
+// unit tests.
+var deprecatedServiceAccountPath = "/creds/service_accounts/service-account-chromeos.json"
+
+type metadataIDTokenSource struct {
+	audience string
+	client   *metadata.Client
+}
+
+func newMetadataIDTokenSource(audience string) oauth2.TokenSource {
+	return oauth2.ReuseTokenSource(nil, &metadataIDTokenSource{
+		audience: audience,
+		client:   metadata.NewClient(nil),
+	})
+}
+
+func (m *metadataIDTokenSource) Token() (*oauth2.Token, error) {
+	suffix := "instance/service-accounts/default/identity?audience=" + url.QueryEscape(m.audience) + "&format=full"
+	idToken, err := m.client.Get(suffix)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to fetch OIDC token from metadata server")
+	}
+	idToken = strings.TrimSpace(idToken)
+	if idToken == "" {
+		return nil, errors.New("metadata server returned an empty OIDC token")
+	}
+	return &oauth2.Token{
+		AccessToken: idToken,
+		TokenType:   "Bearer",
+		Expiry:      time.Now().Add(metadataTokenRefreshWindow),
+	}, nil
+}
+
+// hostTokenSource returns an oauth2.TokenSource for authenticating to TAPE from
+// the test runner host. It prefers non-deprecated service account key files at
+// keyFilePaths (keeping on-prem Anthos drones, Satlab/S4P, and PVS on
+// skylab-drone.json) and falls back to OIDC ID tokens from the metadata server
+// (such as LUCI's GCE_METADATA_HOST server on CloudBots and VMLab).
+func hostTokenSource(ctx context.Context, keyFilePaths []string) (oauth2.TokenSource, error) {
+	for _, path := range keyFilePaths {
+		if path == "" || filepath.Clean(path) == deprecatedServiceAccountPath {
+			continue
+		}
+		if _, err := os.Stat(path); err != nil {
+			continue
+		}
+		testing.ContextLogf(ctx, "Using service account credentials for TAPE authentication: %s", path)
+		sa, err := os.ReadFile(path)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to read content of service account located at: %s", path)
+		}
+		ts, err := createTokenSource(ctx, sa)
+		if err != nil {
+			return nil, errors.Wrapf(err, "failed to create Token source from service account located at: %s", path)
+		}
+		return ts, nil
+	}
+
+	if isOnGCE() {
+		ts := newMetadataIDTokenSource(tapeAudience)
+		if _, err := ts.Token(); err != nil {
+			return nil, errors.Wrap(err, "failed to find credentials for TAPE authentication")
+		}
+		testing.ContextLog(ctx, "Using metadata server OIDC token for TAPE authentication")
+		return ts, nil
+	}
+
+	return nil, errors.New("failed to find a service account or metadata server to use for authentication")
+}
 
 func writeToken2Device(ctx context.Context, dut dut.DUT, authConfig, localRefreshToken string) error {
 	// Parse the configuration variable.
@@ -115,6 +204,7 @@ func writeToken2Device(ctx context.Context, dut dut.DUT, authConfig, localRefres
 		tokenJSON = []byte(TapeToken.Value())
 	} else {
 		var tokenSource oauth2.TokenSource
+		var err error
 		if localRefreshToken != "" {
 			// If any local credentials were provided, write them directly.
 			testing.ContextLog(ctx, "Using user credentials for TAPE authentication")
@@ -133,36 +223,15 @@ func writeToken2Device(ctx context.Context, dut dut.DUT, authConfig, localRefres
 				},
 			})
 		} else {
-			// Find the first available service account on the host.
-			var saPath string
-			for _, path := range config.DroneServiceAccountLocations {
-				if _, err := os.Stat(path); err == nil {
-					saPath = path
-					break
-				}
-			}
-
-			if saPath == "" {
-				return errors.New("failed to find a service account to use for authentication")
-			}
-
-			testing.ContextLogf(ctx, "Using service account credentials for TAPE authentication: %s", saPath)
-
-			// Read the contents of the file.
-			sa, err := os.ReadFile(saPath)
+			tokenSource, err = hostTokenSource(ctx, config.DroneServiceAccountLocations)
 			if err != nil {
-				return errors.Wrapf(err, "failed to read content of service account located at: %s", saPath)
-			}
-
-			tokenSource, err = createTokenSource(ctx, sa)
-			if err != nil {
-				return errors.Wrapf(err, "failed to create Token source from service account located at: %s", saPath)
+				return err
 			}
 		}
 
 		// Make sure the Token source was set.
 		if tokenSource == nil {
-			errors.New("failed to create a token source for TAPE")
+			return errors.New("failed to create a token source for TAPE")
 		}
 
 		// Serialize the content.
