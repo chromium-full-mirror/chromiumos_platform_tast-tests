@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"time"
 
 	"go.chromium.org/tast-tests/cros/local/certpageutils"
 	"go.chromium.org/tast-tests/cros/local/chrome"
@@ -19,15 +18,10 @@ import (
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/nodewith"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/role"
 	"go.chromium.org/tast-tests/cros/local/cryptohome"
-	"go.chromium.org/tast-tests/cros/local/input"
-	"go.chromium.org/tast-tests/cros/local/policyutil"
 	"go.chromium.org/tast/core/errors"
 )
 
-const (
-	caCommonName              = "TastCA"
-	caCertificateOrganization = "org-Google"
-)
+const caCommonName = "TastCA"
 
 // The ServerConfiguration structure that stores all information to start the https server.
 type ServerConfiguration struct {
@@ -143,7 +137,7 @@ func StartServer(config ServerConfiguration) Server {
 // The server certificate will then be accepted by chrome without complaining about security.
 func ConfigureChromeToAcceptCertificate(ctx context.Context, config ServerConfiguration, cr *chrome.Chrome, tconn *chrome.TestConn) error {
 	// Don't add certificate if it already exists.
-	if certExists, err := CertificateExists(ctx, cr, tconn, caCommonName, caCertificateOrganization); err != nil {
+	if certExists, err := CertificateExists(ctx, cr, tconn, caCommonName); err != nil {
 		return errors.Wrap(err, "failed to check if certificate exists")
 	} else if certExists {
 		return nil
@@ -161,62 +155,12 @@ func ConfigureChromeToAcceptCertificate(ctx context.Context, config ServerConfig
 		return errors.Wrap(err, "failed to copy certificate")
 	}
 
-	// Add the certificate in the certificate settings.
-	policyutil.SettingsPage(ctx, cr, "certificates")
-	ui := uiauto.New(tconn)
-	isNewUIPresent, err := certpageutils.IsNewUIUsed(ctx, ui, cr)
-	if err != nil {
-		return errors.Wrap(err, "failed to check if new UI is used")
-	}
-
-	if isNewUIPresent {
-		if err := uiauto.Combine("Open certificates subpage",
-			ui.WaitUntilExists(nodewith.Name("Security").Role(role.Heading)),
-			ui.DoDefault(nodewith.Name("Manage certificates").Role(role.Link)),
-		)(ctx); err != nil {
-			// Proceed anyway as it might have redirected directly to certificate-manager
-		}
-
-		if err := certpageutils.ImportCACertNewUI(ctx, ui, caCertFileName); err != nil {
-			return errors.Wrap(err, "failed to import CA cert using new UI")
-		}
-		// The new UI's 'Import to Trusted Certificates' button inherently trusts the certificate for identifying websites.
-		// No further trust configuration is needed.
-	} else {
-		// Old UI: Add the certificate in the certificate settings.
-		authorities := nodewith.Name("Authorities").Role(role.Tab)
-		authTabText := nodewith.Name("You have certificates on file that identify these certificate authorities").Role(role.StaticText)
-		importButton := nodewith.Name("Import").Role(role.Button)
-		certFileItem := nodewith.NameStartingWith(caCertFileName).Role(role.ListBoxOption)
-		openButton := nodewith.Name("Open").Role(role.Button).State("focusable", true)
-		trust1Checkbox := nodewith.NameContaining("Trust this certificate for identifying websites").Role(role.CheckBox)
-		trust2Checkbox := nodewith.NameContaining("Trust this certificate for identifying email users").Role(role.CheckBox)
-		trust3Checkbox := nodewith.NameContaining("Trust this certificate for identifying software makers").Role(role.CheckBox)
-		okButton := nodewith.Name("OK").Role(role.Button).ClassName("action-button")
-
-		if err := uiauto.Combine("set_cerficate",
-			ui.WaitUntilExists(authorities),
-			ui.DoDefault(authorities),
-			ui.WaitUntilExists(authTabText),
-			ui.WaitUntilExists(importButton),
-			ui.DoDefault(importButton),
-			ui.WaitUntilExists(certFileItem),
-			ui.DoDefault(certFileItem),
-			ui.WaitUntilExists(openButton),
-			ui.DoDefault(openButton),
-			ui.WaitUntilExists(trust1Checkbox),
-			ui.WaitUntilExists(okButton),
-			ui.DoDefault(trust1Checkbox),
-			ui.DoDefault(trust2Checkbox),
-			ui.DoDefault(trust3Checkbox),
-			ui.DoDefault(okButton),
-		)(ctx); err != nil {
-			return errors.Wrap(err, "failed to set certificate")
-		}
+	if err := importCACertificate(ctx, cr, tconn, caCertFileName); err != nil {
+		return err
 	}
 
 	// Check if addition was successful.
-	if certExists, err := CertificateExists(ctx, cr, tconn, caCommonName, caCertificateOrganization); err != nil {
+	if certExists, err := CertificateExists(ctx, cr, tconn, caCommonName); err != nil {
 		return errors.Wrap(err, "failed to add certificate")
 	} else if !certExists {
 		return errors.Errorf("failed to add certificate with name %q", caCommonName)
@@ -225,79 +169,46 @@ func ConfigureChromeToAcceptCertificate(ctx context.Context, config ServerConfig
 	return nil
 }
 
-// CertificateExists returns whether the certificate already exists.
-func CertificateExists(ctx context.Context, cr *chrome.Chrome, tconn *chrome.TestConn, certName, authOrgName string) (bool, error) {
+func importCACertificate(ctx context.Context, cr *chrome.Chrome, tconn *chrome.TestConn, caCertFileName string) error {
+	// Open the certificates page directly and close its tab on return so it does not leak across steps.
+	conn, err := cr.NewConn(ctx, certpageutils.CertificatesPageURL)
+	if err != nil {
+		return errors.Wrap(err, "failed to open certificates page")
+	}
+	defer conn.Close()
+	defer conn.CloseTarget(ctx)
+
 	ui := uiauto.New(tconn)
+	// chrome://settings/certificates redirects directly to chrome://certificate-manager on ChromeOS.
+	if err := certpageutils.ImportCACertNewUI(ctx, ui, caCertFileName); err != nil {
+		return errors.Wrap(err, "failed to import CA cert")
+	}
+	// Wait for the imported certificate to appear before closing the tab; closing the
+	// WebContents early destroys UserCertSource and cancels the asynchronous file-dialog import.
+	if err := ui.WaitUntilExists(nodewith.NameContaining(caCommonName).Role(role.StaticText))(ctx); err != nil {
+		return errors.Wrapf(err, "failed to wait for imported certificate %q to appear", caCommonName)
+	}
+	// 'Import to Trusted Certificates' inherently trusts the certificate for identifying websites,
+	// so no further trust configuration is needed.
+	return nil
+}
 
-	kb, err := input.Keyboard(ctx)
+// CertificateExists returns whether the certificate already exists.
+func CertificateExists(ctx context.Context, cr *chrome.Chrome, tconn *chrome.TestConn, certName string) (bool, error) {
+	// Open the certificates page directly and close its tab on return so it does not leak across checks.
+	conn, err := cr.NewConn(ctx, certpageutils.CertificatesPageURL)
 	if err != nil {
-		return false, errors.Wrap(err, "failed to use keyboard")
+		return false, errors.Wrap(err, "failed to open certificates page")
 	}
-	defer kb.Close(ctx)
+	defer conn.Close()
+	defer conn.CloseTarget(ctx)
 
-	policyutil.SettingsPage(ctx, cr, "certificates")
-
-	isNewUIPresent, err := certpageutils.IsNewUIUsed(ctx, ui, cr)
+	ui := uiauto.New(tconn)
+	// chrome://settings/certificates redirects directly to chrome://certificate-manager on ChromeOS.
+	isFound, err := certpageutils.IsCACertOrgExistsNewUI(ctx, ui, certName)
 	if err != nil {
-		return false, errors.Wrap(err, "failed to check if new UI is used")
+		return false, errors.Wrap(err, "failed to check if cert org exists")
 	}
-
-	if isNewUIPresent {
-		if err := uiauto.Combine("Open certificates subpage",
-			ui.WaitUntilExists(nodewith.Name("Security").Role(role.Heading)),
-			ui.DoDefault(nodewith.Name("Manage certificates").Role(role.Link)),
-		)(ctx); err != nil {
-			// Proceed anyway as it might have redirected directly to certificate-manager
-		}
-
-		isFound, err := certpageutils.IsCACertOrgExistsNewUI(ctx, ui, certName)
-		if err != nil {
-			return false, errors.Wrap(err, "failed to check if cert org exists in new UI")
-		}
-		// Based on IsCACertOrgExistsNewUI, the cert details aren't accurately scanned, just if the org is there.
-		return isFound, nil
-	}
-
-	// Old UI
-	authorities := nodewith.Name("Authorities").Role(role.Tab)
-	authTabText := nodewith.Name("You have certificates on file that identify these certificate authorities").Role(role.StaticText)
-
-	if err := uiauto.Combine("open correct tab",
-		ui.WaitUntilExists(authorities),
-		ui.DoDefault(authorities),
-		ui.WithTimeout(30*time.Second).WaitUntilExists(authTabText),
-	)(ctx); err != nil {
-		return false, errors.Wrap(err, "failed to open authorities tab")
-	}
-
-	certPanel := nodewith.Name(authOrgName).Role(role.InlineTextBox)
-
-	// Authority of the cert is not found, so cert also cannot exist.
-	if isFound, err := ui.IsNodeFound(ctx, certPanel); err != nil {
-		return false, errors.Wrap(err, "failed to check if certificate authority node is found")
-	} else if !isFound {
-		return false, nil
-	}
-
-	// If collapsible panel entry exists, it means there is at least one cert under it,
-	// which means that "More actions" button must appear when the panel has been opened.
-	if err := uiauto.Combine("open collapsible panel to check if the cert is there",
-		ui.MakeVisible(certPanel),
-		ui.LeftClick(certPanel),
-		kb.AccelAction("Tab"),
-		kb.AccelAction("Enter"),
-		ui.WaitUntilExists(nodewith.Role(role.Button).Name("More actions")),
-	)(ctx); err != nil {
-		return false, errors.Wrap(err, "failed to open collapsible panel")
-	}
-
-	certText := nodewith.Name(certName).Role(role.StaticText)
-	// The actual cert is not found.
-	if isFound, err := ui.IsNodeFound(ctx, certText); err != nil {
-		return false, errors.Wrap(err, "failed to check if certificate node is found")
-	} else if !isFound {
-		return false, nil
-	}
-
-	return true, nil
+	// Based on IsCACertOrgExistsNewUI, the cert details aren't accurately scanned, just if the org is there.
+	return isFound, nil
 }
