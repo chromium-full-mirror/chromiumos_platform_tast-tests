@@ -385,7 +385,7 @@ func Run(ctx context.Context, cr *chrome.Chrome, testParam TestParam, outDir, sy
 				return err
 			}
 		}
-
+		savingStaticText := nodewith.NameStartingWith("Saving").Role(role.StaticText)
 		// Wait until the document has completed saving before
 		// navigating away, to prevent the "Changes you made may not
 		// be saved" popup. Add a fixed time to wait to ensure a
@@ -393,7 +393,7 @@ func Run(ctx context.Context, cr *chrome.Chrome, testParam TestParam, outDir, sy
 		if err := action.Combine(
 			"wait a fixed amount of time, and then wait for 'Saving...' to be gone",
 			action.Sleep(5*time.Second),
-			ac.WaitUntilGone(nodewith.NameStartingWith("Saving")),
+			ac.WaitUntilGone(savingStaticText),
 		)(ctx); err != nil {
 			return err
 		}
