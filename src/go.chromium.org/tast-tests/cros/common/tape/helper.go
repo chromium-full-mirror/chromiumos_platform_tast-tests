@@ -6,10 +6,10 @@ package tape
 
 import (
 	"context"
-	"os"
 	"time"
 
 	"github.com/golang/protobuf/ptypes/empty"
+	"golang.org/x/oauth2"
 
 	pspb "go.chromium.org/tast-tests/cros/services/cros/policy"
 	"go.chromium.org/tast/core/errors"
@@ -23,7 +23,8 @@ const ServiceAccountVar = "tape.service_account_key"
 // ServiceAccount1 holds the location of service account credentials.
 const ServiceAccount1 = "tape.service_account1"
 
-// ServiceAccount2 holds the location of service account credentials.
+// ServiceAccount2 holds the location of deprecated service account credentials.
+// Deprecated: Use ServiceAccount1; metadata OIDC authentication is used automatically when skylab-drone.json is absent.
 const ServiceAccount2 = "tape.service_account2"
 
 type clientOption struct {
@@ -275,8 +276,9 @@ type AppKey struct {
 	AppID string `json:"app_id"`
 }
 
-// GetClientFromLocalCredentials looks for service account credentials on the host
-// and creates a client from them and returns it.
+// GetClientFromLocalCredentials creates a TAPE client authenticated with host
+// credentials, preferring non-deprecated service account key files at paths and
+// falling back to OIDC tokens from the metadata server.
 func GetClientFromLocalCredentials(ctx context.Context, paths []string) (*client, error) {
 	if _, _, err := parseProvidedAccount(); err == nil {
 		return &client{}, nil
@@ -285,20 +287,13 @@ func GetClientFromLocalCredentials(ctx context.Context, paths []string) (*client
 		return getClientFromToken(ctx, []byte(TapeToken.Value()))
 	}
 
-	var creds []byte = nil
-	var err error = nil
-	for _, path := range paths {
-		if _, err = os.Stat(path); err == nil {
-			creds, err = os.ReadFile(path)
-			if err == nil {
-				break
-			}
-		}
-	}
-
+	ts, err := hostTokenSource(ctx, paths)
 	if err != nil {
-		return nil, errors.Wrap(err, "failed to read service account file. If you are executing the test locally you have to pass an authentication token to tast, see go/tape-tast-doc#local-execution")
+		return nil, errors.Wrap(err, "failed to get host credentials. If you are executing the test locally you have to pass an authentication token to tast, see go/tape-tast-doc#local-execution")
 	}
 
-	return NewClient(ctx, creds)
+	return &client{
+		httpClient:    oauth2.NewClient(ctx, ts),
+		fallbackPaths: append([]string(nil), paths...),
+	}, nil
 }
