@@ -941,7 +941,10 @@ func wakeWithUsbKeyboard(ctx context.Context, h *firmware.Helper) error {
 
 func startFlashStressTask(ctx context.Context, h *firmware.Helper, timeout time.Duration) (cancelfunc, error) {
 	testing.ContextLog(ctx, "Starting Flash Stress Task")
-	const logOutputPath = "/tmp/ec_stress_flash_read.log"
+	const (
+		logOutputPath   = "/tmp/ec_stress_flash_read.log"
+		flashReadMarker = "FLASH_READ_OK"
+	)
 	ec := firmware.NewECTool(h.DUT, firmware.ECToolNameMain)
 	flashSize, err := ec.FlashSize(ctx)
 	if err != nil {
@@ -950,13 +953,13 @@ func startFlashStressTask(ctx context.Context, h *firmware.Helper, timeout time.
 	if flashSize <= 0 {
 		return nil, errors.Errorf("flash size %d is invalid", flashSize)
 	}
-	// Limit read size per iteration so reads complete within seconds and log "done.",
+	// Limit read size per iteration so reads complete within seconds,
 	// preventing premature SIGKILL termination mid-read on large flash sizes.
 	readSize := 256 * 1024
 	if flashSize < readSize {
 		readSize = flashSize
 	}
-	cmd := fmt.Sprintf("while true; do ectool flashread 0 %d /dev/null; done;", readSize)
+	cmd := fmt.Sprintf("while true; do ectool flashread 0 %d /dev/null && echo %s; done;", readSize, flashReadMarker)
 	remoteFlashStressCancel, err := startBackgroundProcess(ctx, h, cmd, logOutputPath, timeout)
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to start flash stress task")
@@ -986,8 +989,7 @@ func startFlashStressTask(ctx context.Context, h *firmware.Helper, timeout time.
 			if err != nil {
 				return errors.Wrap(err, "failed to stop flash stress task")
 			}
-			// "done." will be printed after every complete read of the flash
-			flashReadCount := strings.Count(string(logOutput), "done.")
+			flashReadCount := strings.Count(string(logOutput), flashReadMarker)
 			testing.ContextLog(ctx, "Flash Stress Cycle Count: ", flashReadCount)
 			if flashReadCount < 1 {
 				return errors.New("failed to complete a full flash read")
