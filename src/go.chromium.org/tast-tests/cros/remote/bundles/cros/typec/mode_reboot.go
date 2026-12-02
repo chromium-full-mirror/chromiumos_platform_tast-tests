@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"go.chromium.org/tast-tests/cros/common/firmware"
 	"go.chromium.org/tast-tests/cros/remote/bundles/cros/typec/typectest"
 	"go.chromium.org/tast/core/dut"
 	"go.chromium.org/tast/core/errors"
@@ -104,7 +105,7 @@ func checkPortsForTBTPartner(ctx context.Context, d *dut.DUT) (bool, error) {
 			//
 			// TODO(pmalani): Determine how many ports a device supports, instead of
 			// relying on INVALID_PARAM.
-			if bytes.Contains(out, []byte("INVALID_PARAM")) {
+			if firmware.HasECResult(string(out), firmware.ECResultInvalidParam) {
 				return false, nil
 			}
 
