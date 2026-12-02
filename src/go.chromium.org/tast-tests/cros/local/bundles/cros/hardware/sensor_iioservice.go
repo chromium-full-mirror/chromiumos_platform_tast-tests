@@ -27,7 +27,13 @@ func init() {
 			"gwendal@chromium.org",
 			"chenghaoyang@chromium.org", // Test author
 		},
-		Attr:         []string{"group:sensors", "group:dsp", "dsp_small"},
+		Attr: []string{
+			"group:sensors",
+			"group:dsp",
+			"dsp_small",
+			"group:firmware",
+			"firmware_unstable",
+		},
 		SoftwareDeps: []string{"iioservice"},
 	})
 }
