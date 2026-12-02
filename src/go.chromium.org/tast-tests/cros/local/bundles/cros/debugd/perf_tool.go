@@ -51,7 +51,7 @@ func init() {
 			Name: "etm",
 			Val: testCase{
 				quipperArgs: []string{"--run_inject", "--inject_args", "inject;--itrace=i512il;--strip",
-					"--", "record", "-e", "cs_etm/autofdo/", "-a", "-N"},
+					"--", "record", "-e", "cs_etm/autofdo/", "-a"},
 				disableCPUIdle: true,
 				repetition:     1,
 			},
@@ -63,7 +63,7 @@ func init() {
 			Name: "etm_stress_chrome",
 			Val: testCase{
 				quipperArgs: []string{"--run_inject", "--inject_args", "inject;--itrace=i512il;--strip",
-					"--", "record", "-e", "cs_etm/autofdo/", "-a", "-N"},
+					"--", "record", "-e", "cs_etm/autofdo/", "-a"},
 				disableCPUIdle: true,
 				repetition:     100,
 			},
@@ -76,7 +76,7 @@ func init() {
 			Name: "etm_stress_crosvm",
 			Val: testCase{
 				quipperArgs: []string{"--run_inject", "--inject_args", "inject;--itrace=i512il;--strip",
-					"--", "record", "-e", "cs_etm/autofdo/", "-a", "-N"},
+					"--", "record", "-e", "cs_etm/autofdo/", "-a"},
 				disableCPUIdle: true,
 				repetition:     100,
 			},
