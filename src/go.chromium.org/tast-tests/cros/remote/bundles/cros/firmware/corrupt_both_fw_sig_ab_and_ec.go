@@ -144,6 +144,11 @@ func CorruptBothFWSigABAndEC(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to get gbb flags: ", err)
 	}
 	defer func(ctx context.Context) {
+		if !h.DUT.Connected(ctx) {
+			if err := h.EnsureDUTBooted(ctx); err != nil {
+				s.Error("Failed to ensure DUT booted before restoring GBB flags: ", err)
+			}
+		}
 		if _, err := fwCommon.ClearAndSetGBBFlags(ctx, h.DUT, oldGBBFlags); err != nil {
 			s.Error("Failed to set gbb flags: ", err)
 		}

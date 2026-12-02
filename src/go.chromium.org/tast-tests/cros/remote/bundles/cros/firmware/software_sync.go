@@ -77,13 +77,18 @@ func SoftwareSync(ctx context.Context, s *testing.State) {
 		}
 	}()
 
-	testing.ContextLog(ctx, "Get intial GBB flags")
+	testing.ContextLog(ctx, "Get initial GBB flags")
 	oldGBBFlags, err := fwCommon.GetGBBFlags(ctx, h.DUT)
 	if err != nil {
 		s.Fatal("Failed get gbb flags: ", err)
 	}
 
 	defer func() {
+		if !h.DUT.Connected(cleanupContext) {
+			if err := h.EnsureDUTBooted(cleanupContext); err != nil {
+				s.Fatal("Failed to ensure DUT booted before restoring GBB flags: ", err)
+			}
+		}
 		if _, err := fwCommon.ClearAndSetGBBFlags(cleanupContext, h.DUT, oldGBBFlags); err != nil {
 			s.Fatal("Failed to set gbb flag: ", err)
 		}

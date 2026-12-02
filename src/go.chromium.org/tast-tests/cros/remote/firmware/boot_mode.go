@@ -548,6 +548,10 @@ const (
 
 	// APOff reboots the EC with the ap-off flag.
 	APOff ResetType = "ap-off"
+
+	// APOffInRO reboots the EC into RO with the ap-off-in-ro flag, falling back
+	// to ap-off on pre-EFS2 EC firmware that lacks ap-off-in-ro.
+	APOffInRO ResetType = "ap-off-in-ro"
 )
 
 // Each ResetType is associated with a particular servo.PowerStateValue.
@@ -621,6 +625,9 @@ func (ms *ModeSwitcher) ModeAwareReboot(ctx context.Context, resetType ResetType
 		if err := h.Servo.RunECCommand(ctx, "reboot ap-off"); err != nil {
 			return errors.Wrap(err, "failed to reboot EC")
 		}
+		if err := h.DisconnectDUT(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to disconnect DUT after EC reboot: ", err)
+		}
 		if msOptsContain(opts, VerifyGSCNoBoot) {
 			if err := testing.Poll(ctx, func(ctx context.Context) error {
 				if err := h.Servo.CheckGSCBootMode(ctx, []string{"NO_BOOT", "NoBoot"}); err != nil {
@@ -631,6 +638,35 @@ func (ms *ModeSwitcher) ModeAwareReboot(ctx context.Context, resetType ResetType
 				Timeout: 1 * time.Minute,
 			}); err != nil {
 				return errors.Wrap(err, "gsc boot mode")
+			}
+		}
+	} else if resetType == APOffInRO {
+		testing.ContextLog(ctx, "Reboot EC ap-off-in-ro")
+		if err := h.Servo.RunECCommand(ctx, "reboot ap-off-in-ro"); err != nil {
+			return errors.Wrap(err, "failed to reboot EC")
+		}
+		if err := h.DisconnectDUT(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to disconnect DUT after EC reboot: ", err)
+		}
+		pollECRO := func(ctx context.Context) error {
+			activeCopy, err := h.Servo.GetString(ctx, servo.ECActiveCopy)
+			if err != nil {
+				return err
+			}
+			if activeCopy != "RO" {
+				return errors.Errorf("EC active copy is %q, want RO", activeCopy)
+			}
+			return nil
+		}
+		if err := testing.Poll(ctx, pollECRO, &testing.PollOptions{Timeout: 5 * time.Second, Interval: 500 * time.Millisecond}); err != nil {
+			// Pre-EFS2 EC firmware built before 2020-03 lacks 'ap-off-in-ro', and
+			// stays in RO on 'reboot ap-off' until AP RW sends EC_REBOOT_JUMP_RW.
+			testing.ContextLog(ctx, "EC did not enter RO via reboot ap-off-in-ro, falling back to reboot ap-off: ", err)
+			if rbErr := h.Servo.RunECCommand(ctx, "reboot ap-off"); rbErr != nil {
+				return errors.Wrap(rbErr, "failed to reboot EC with ap-off")
+			}
+			if err := testing.Poll(ctx, pollECRO, &testing.PollOptions{Timeout: 10 * time.Second, Interval: 500 * time.Millisecond}); err != nil {
+				return errors.Wrap(err, "EC failed to enter RO with AP off")
 			}
 		}
 	} else {
@@ -672,7 +708,7 @@ func (ms *ModeSwitcher) ModeAwareReboot(ctx context.Context, resetType ResetType
 	}
 
 	// If AP off, finish booting
-	if resetType == APOff {
+	if resetType == APOff || resetType == APOffInRO {
 		testing.ContextLog(ctx, "Wait 2 seconds for AC and battery initialization to complete")
 		// GoBigSleepLint: Because storo sets the minimum power requirement at starup.So add 2S sleep before pressing power button to make battery and adapter initialization done.
 		if err := testing.Sleep(ctx, 2*time.Second); err != nil {
@@ -680,6 +716,11 @@ func (ms *ModeSwitcher) ModeAwareReboot(ctx context.Context, resetType ResetType
 		}
 		if err := h.Servo.KeypressWithDuration(ctx, servo.PowerKey, servo.DurShortPress); err != nil {
 			return errors.Wrap(err, "failed to press powerkey")
+		}
+		if resetType == APOffInRO {
+			if err := h.WaitForPowerStates(ctx, PowerStateInterval, 10*time.Second, "S0"); err != nil {
+				h.PowerOnDUT(ctx)
+			}
 		}
 	}
 
