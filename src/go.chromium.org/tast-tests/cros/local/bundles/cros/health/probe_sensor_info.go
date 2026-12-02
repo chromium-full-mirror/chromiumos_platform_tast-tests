@@ -15,6 +15,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 
+	"go.chromium.org/tast-tests/cros/common/firmware"
 	"go.chromium.org/tast-tests/cros/common/testexec"
 	"go.chromium.org/tast-tests/cros/local/bundles/cros/health/iioservice"
 	"go.chromium.org/tast-tests/cros/local/croshealthd"
@@ -57,9 +58,9 @@ func getLidAngleFromEctool(ctx context.Context) (uint16, error) {
 	bStdout, bStderr, err := testexec.CommandContext(ctx, "ectool", "motionsense", "lid_angle").SeparatedOutput(testexec.DumpLogOnError)
 	if err != nil {
 		stderr := string(bStderr)
-		if strings.Contains(stderr, "INVALID_COMMAND") || strings.Contains(stderr, "INVALID_PARAM") {
-			// Some devices do not support lid_angle and return |INVALID_COMMAND| or
-			// |INVALID_PARAM|. Check stderr and return "" in these cases.
+		if firmware.HasECResult(stderr, firmware.ECResultInvalidCommand, firmware.ECResultInvalidParam) {
+			// Some devices do not support lid_angle; treat unsupported-command
+			// responses as an unreliable lid angle.
 			return 0, errUnreliableLidAngle
 		}
 		return 0, errors.Wrap(err, "failed to run ectool command")
