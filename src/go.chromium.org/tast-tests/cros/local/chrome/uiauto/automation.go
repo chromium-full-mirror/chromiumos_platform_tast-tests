@@ -447,25 +447,37 @@ type watcher struct {
 // setupWatcher sets up a watcher for the specified event type on the specified node.
 // watcher.release(ctx) is needed to clean up the allocated resources for the watcher afterwards.
 func (ac *Context) setupWatcher(ctx context.Context, finder *nodewith.Finder, ev event.Event) (*watcher, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	q, err := finder.GenerateQuery()
 	if err != nil {
 		return nil, err
 	}
 	expr := fmt.Sprintf(`async function(eventType) {
-		let desktop = await tast.automation.getDesktop();
-		%s
-		let watcher = {
-			"events": [],
-			"callback": (ev) => {
-				watcher.events.push(ev);
-			},
-			"release": () => {
-				node.removeEventListener(eventType, watcher.callback);
-				tast.automation.releaseDesktop();
-			}
-		};
-		node.addEventListener(eventType, watcher.callback);
-		return watcher;
+		await tast.automation.getDesktop();
+		try {
+			%s
+			let released = false;
+			const events = [];
+			const callback = (ev) => events.push(ev);
+			const release = () => {
+				if (released) {
+					return;
+				}
+				released = true;
+				try {
+					node.removeEventListener(eventType, callback);
+				} finally {
+					tast.automation.releaseDesktop();
+				}
+			};
+			node.addEventListener(eventType, callback);
+			return { events, callback, release };
+		} catch (err) {
+			tast.automation.releaseDesktop();
+			throw err;
+		}
 	}`, q)
 
 	obj := &chrome.JSObject{}
@@ -658,14 +670,17 @@ func (ac *Context) RetrieveTextSelectionInfo(ctx context.Context, conn *chrome.C
 // WaitUntilExists returns a function that waits until the node found by the input finder exists.
 func (ac *Context) WaitUntilExists(finder *nodewith.Finder) Action {
 	return func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		actionlogger.RecordWaitUIAction(ctx, ac.tconn, actionlogger.WaitUIExist, finder.Pretty())
 		q, err := finder.GenerateQuery()
 		if err != nil {
 			return err
 		}
 
-		// tconn.Call returns once ctx is done, so do not let the JS poll outlive
-		// ctx. Otherwise it keeps observing tree changes until its own timeout.
+		// Cap the JS poll to ctx's deadline so it does not outlive tconn.Call.
+		// Preserve timeout == 0 (WithTimeout(0) single-shot check).
 		timeout := ac.pollOpts.Timeout
 		if deadline, ok := ctx.Deadline(); ok {
 			if remaining := time.Until(deadline); remaining < timeout {
@@ -673,14 +688,19 @@ func (ac *Context) WaitUntilExists(finder *nodewith.Finder) Action {
 			}
 		}
 
-		expr := fmt.Sprintf(`async function() {
-			let desktop = await tast.automation.getDesktop();
+		expr := fmt.Sprintf(`async function(timeoutMs, timeoutMsg) {
+			const deadline = performance.now() + timeoutMs;
+			await tast.automation.getDesktop();
 			async function runQuery() {
 				%s
 			}
 			try {
 				await runQuery();
 			} catch (error) {
+				const remainingMs = deadline - performance.now();
+				if (remainingMs <= 0) {
+					throw timeoutMsg + error;
+				}
 				let lastError = error;
 				// done, pending and timeoutId live outside retryQuery so that a finished
 				// poll cancels its timers and never re-adds the tree change observer.
@@ -691,7 +711,7 @@ func (ac *Context) WaitUntilExists(finder *nodewith.Finder) Action {
 				let timeoutId = null;
 				let retryQuery;
 				await new Promise((resolve, reject) => {
-					timeoutId = setTimeout(reject, %d);
+					timeoutId = setTimeout(reject, remainingMs);
 					async function executeQuery() {
 						pending = null;
 						try {
@@ -717,7 +737,7 @@ func (ac *Context) WaitUntilExists(finder *nodewith.Finder) Action {
 					chrome.automation.addTreeChangeObserver('allTreeChanges', retryQuery);
 				}).then(() => {
 				}, () => {
-					throw "context deadline exceeded during a poll with timeout %.fs; " + lastError;
+					throw timeoutMsg + lastError;
 				}).finally(() => {
 					done = true;
 					clearTimeout(timeoutId);
@@ -727,9 +747,10 @@ func (ac *Context) WaitUntilExists(finder *nodewith.Finder) Action {
 			} finally {
 				tast.automation.releaseDesktop();
 			}
-		}`, q, timeout.Milliseconds(), timeout.Seconds())
+		}`, q)
 
-		return ac.tconn.Call(ctx, nil, expr)
+		timeoutMsg := fmt.Sprintf("context deadline exceeded during a poll with timeout %.fs; ", timeout.Seconds())
+		return ac.tconn.Call(ctx, nil, expr, timeout.Milliseconds(), timeoutMsg)
 	}
 }
 
