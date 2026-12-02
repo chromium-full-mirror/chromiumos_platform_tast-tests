@@ -18,6 +18,7 @@ import (
 	"golang.org/x/exp/slices"
 
 	fp "go.chromium.org/tast-tests/cros/common/fingerprint"
+	"go.chromium.org/tast-tests/cros/common/firmware"
 	"go.chromium.org/tast-tests/cros/common/servo"
 	"go.chromium.org/tast-tests/cros/remote/dutfs"
 	"go.chromium.org/tast-tests/cros/remote/firmware/fingerprint/rpcdut"
@@ -603,12 +604,19 @@ func BioWash(ctx context.Context, d *rpcdut.RPCDUT, reset bool) error {
 	return d.Conn().CommandContext(ctx, cmd[0], cmd[1:]...).Run()
 }
 
-// CheckRawFPFrameFails validates that a raw frame cannot be read from the FPMCU
-// and returns an error if a raw frame can be read.
-func CheckRawFPFrameFails(ctx context.Context, d *rpcdut.RPCDUT) error {
+func isRawFPFrameAccessDenied(stderr string) bool {
+	// C++ ectool's fpframe subcommand prints a custom error message instead of
+	// the generic "EC result 4 (ACCESS_DENIED)" format matched by HasECResult.
 	const fpFrameRawAccessDeniedError = `Fp Frame command failed with error: ACCESS_DENIED
 Failed to get FP sensor frame
 `
+	return strings.Contains(stderr, fpFrameRawAccessDeniedError) ||
+		firmware.HasECResult(stderr, firmware.ECResultAccessDenied)
+}
+
+// CheckRawFPFrameFails validates that a raw frame cannot be read from the FPMCU
+// and returns an error if a raw frame can be read.
+func CheckRawFPFrameFails(ctx context.Context, d *rpcdut.RPCDUT) error {
 	var stderrBuf bytes.Buffer
 
 	cmd := rawFPFrameCommand(ctx, d.DUT())
@@ -619,8 +627,8 @@ Failed to get FP sensor frame
 	}
 
 	stderr := stderrBuf.String()
-	if !strings.Contains(stderr, fpFrameRawAccessDeniedError) {
-		return errors.Errorf("raw fpframe command returned unexpected value, expected: %q, actual: %q", fpFrameRawAccessDeniedError, stderr)
+	if !isRawFPFrameAccessDenied(stderr) {
+		return errors.Errorf("raw fpframe command returned unexpected value, expected ACCESS_DENIED, actual: %q", stderr)
 	}
 
 	return nil
