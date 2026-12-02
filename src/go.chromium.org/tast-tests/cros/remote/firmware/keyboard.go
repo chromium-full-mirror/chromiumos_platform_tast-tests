@@ -13,9 +13,9 @@ import (
 	"fmt"
 	"regexp"
 	"strconv"
-	"strings"
 
 	"go.chromium.org/chromiumos/config/go/api"
+	fwCommon "go.chromium.org/tast-tests/cros/common/firmware"
 	"go.chromium.org/tast/core/dut"
 	"go.chromium.org/tast/core/errors"
 )
@@ -82,10 +82,11 @@ func GetKeyboardMappings(ctx context.Context, dut *dut.DUT, model string, hwFeat
 		}
 		return forwardMapping, reverseMappingExceptions, nil
 	}
-	// Host command not implemented: EC result 1 (INVALID_COMMAND)
-	// Vivaldi keyboard not enabled: EC result 2 (ERROR)
-	if !strings.Contains(string(out), "EC result 1 (INVALID_COMMAND)") && !strings.Contains(string(out), "EC result 2 (ERROR)") {
-		return nil, nil, errors.Wrapf(err, "ectool kbgetconfig failed: %s", string(out))
+	// Tolerate INVALID_COMMAND (host command not implemented) and ERROR
+	// (Vivaldi keyboard not enabled) and fall through to non-Vivaldi handling.
+	outStr := string(out)
+	if !fwCommon.HasECResult(outStr, fwCommon.ECResultInvalidCommand, fwCommon.ECResultError) {
+		return nil, nil, errors.Wrapf(err, "ectool kbgetconfig failed: %s", outStr)
 	}
 
 	// (2) Non-vivaldi devices that have key mappings

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	fwCommon "go.chromium.org/tast-tests/cros/common/firmware"
 	"go.chromium.org/tast/core/dut"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/ssh"
@@ -308,15 +309,16 @@ func (ec *ECTool) FindGPIOs(ctx context.Context, gpios []GpioName) (map[GpioName
 		reFoundGpio := regexp.MustCompile(fmt.Sprintf(`GPIO\s*%s\s*=\s*(\d+)`, string(name)))
 		// ectool gpioget fails with EC result 2, and exit code 1 when the gpio is not found.
 		out, err := ec.Command(ctx, "gpioget", string(name)).CombinedOutput()
+		outStr := string(out)
 		if err == nil {
-			match := reFoundGpio.FindStringSubmatch(string(out))
+			match := reFoundGpio.FindStringSubmatch(outStr)
 			if match == nil {
-				return nil, errors.Errorf("failed to find gpio %q in %s", name, strings.TrimSpace(string(out)))
+				return nil, errors.Errorf("failed to find gpio %q in %s", name, strings.TrimSpace(outStr))
 			}
 			gpioVal := match[1]
 			results[name] = gpioVal
-		} else if !strings.HasPrefix(string(out), "EC result") {
-			return nil, errors.Wrapf(err, "ectool failed: %s", string(out))
+		} else if !fwCommon.IsECToolHostCommandError(outStr) {
+			return nil, errors.Wrapf(err, "ectool failed: %s", outStr)
 		}
 	}
 	return results, nil
@@ -393,13 +395,14 @@ func (ec *ECTool) CBI(ctx context.Context, cmd CBICmd, args ...string) (string, 
 	cmdAndArgs = append(cmdAndArgs, args...)
 	testing.ContextLogf(ctx, "Running cmd: 'ectool %s'", strings.Join(cmdAndArgs, " "))
 	out, err := ec.Command(ctx, cmdAndArgs...).CombinedOutput()
+	outStr := string(out)
 	if err != nil {
-		if strings.Contains(string(out), "EC result 3 (INVALID_PARAM)") {
+		if fwCommon.HasECResult(outStr, fwCommon.ECResultInvalidParam) {
 			return "", errors.Wrapf(err, "no value for 'ectool %s' on DUT", strings.Join(cmdAndArgs, " "))
 		}
-		return "", errors.Wrapf(err, "running 'ectool %s' on DUT, error: %s", strings.Join(cmdAndArgs, " "), string(out))
+		return "", errors.Wrapf(err, "running 'ectool %s' on DUT, error: %s", strings.Join(cmdAndArgs, " "), outStr)
 	}
-	return string(out), nil
+	return outStr, nil
 }
 
 // CBIBinCmd type holds commands for interacting with cbi using the ectool.
@@ -440,13 +443,14 @@ func (ec *ECTool) BCFG(ctx context.Context, cmd BCFGCmd, args ...string) (string
 	cmdAndArgs = append(cmdAndArgs, args...)
 	testing.ContextLogf(ctx, "Running cmd: 'ectool %s'", strings.Join(cmdAndArgs, " "))
 	out, err := ec.Command(ctx, cmdAndArgs...).CombinedOutput()
+	outStr := string(out)
 	if err != nil {
-		if strings.Contains(string(out), "EC result 3 (INVALID_PARAM)") {
+		if fwCommon.HasECResult(outStr, fwCommon.ECResultInvalidParam) {
 			return "", errors.Wrapf(err, "no value for 'ectool %s' on DUT", strings.Join(cmdAndArgs, " "))
 		}
-		return "", errors.Wrapf(err, "running 'ectool %s' on DUT, error: %s", strings.Join(cmdAndArgs, " "), string(out))
+		return "", errors.Wrapf(err, "running 'ectool %s' on DUT, error: %s", strings.Join(cmdAndArgs, " "), outStr)
 	}
-	return string(out), nil
+	return outStr, nil
 }
 
 // TempsInfo parses `tempsinfo all` from ectool, returns map of the sensor name to sensor id.
