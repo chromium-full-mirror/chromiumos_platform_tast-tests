@@ -53,7 +53,6 @@ func init() {
 		}},
 		Vars: []string{
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 	})
 }
@@ -120,7 +119,7 @@ func ArcConnectivity(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to setup a firewall on the DUT: ", err)
 	}
 
-	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)})
+	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1)})
 	if err != nil {
 		s.Fatal("Failed to create tape client: ", err)
 	}
