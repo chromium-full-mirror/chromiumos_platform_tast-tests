@@ -44,7 +44,6 @@ func init() {
 		},
 		Vars: []string{
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 	})
 	testing.AddFixture(&testing.Fixture{
@@ -72,7 +71,6 @@ func init() {
 		},
 		Vars: []string{
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 	})
 	testing.AddFixture(&testing.Fixture{
@@ -100,7 +98,6 @@ func init() {
 		},
 		Vars: []string{
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 	})
 	testing.AddFixture(&testing.Fixture{
@@ -128,7 +125,6 @@ func init() {
 		},
 		Vars: []string{
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 	})
 }
@@ -144,7 +140,7 @@ type tapeAccountFixt struct {
 }
 
 func (e *tapeAccountFixt) SetUp(ctx context.Context, s *testing.FixtState) interface{} {
-	e.serviceAccounts = []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)}
+	e.serviceAccounts = []string{s.RequiredVar(tape.ServiceAccount1)}
 
 	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, e.serviceAccounts)
 	if err != nil {

@@ -69,7 +69,6 @@ func init() {
 		},
 		Vars: []string{
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 		BugComponent: "b:1253671",
 	})
@@ -113,7 +112,7 @@ func SAMLEnrollment(ctx context.Context, s *testing.State) {
 
 	policyClient := pspb.NewPolicyServiceClient(cl.Conn)
 
-	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)})
+	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1)})
 	if err != nil {
 		s.Fatal("Failed to create tape client: ", err)
 	}

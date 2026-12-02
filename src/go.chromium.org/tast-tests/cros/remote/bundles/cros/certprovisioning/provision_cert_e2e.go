@@ -329,7 +329,6 @@ func init() {
 		},
 		Vars: []string{
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 	})
 }
@@ -359,7 +358,7 @@ func ProvisionCertE2E(ctx context.Context, s *testing.State) {
 
 	// Enterprise-enroll and sign-in using TAPE-provided Owned Test Account.
 	policyClient := pspb.NewPolicyServiceClient(cl.Conn)
-	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)})
+	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1)})
 	if err != nil {
 		s.Fatal("Failed to create tape client: ", err)
 	}

@@ -76,7 +76,6 @@ func init() {
 			reportingutil.ManagedChromeCustomerIDPath,
 			reportingutil.EventsAPIKeyPath,
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 		Params: []testing.Param{
 			{
@@ -184,7 +183,7 @@ func DlpReporting(ctx context.Context, s *testing.State) {
 	}
 	defer cl.Close(cleanupCtx)
 	// Defer deprovision before the enrollment in case enrollement fails after provisioning.
-	defer reportingutil.Deprovision(ctx, cl.Conn, []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)})
+	defer reportingutil.Deprovision(ctx, cl.Conn, []string{s.RequiredVar(tape.ServiceAccount1)})
 
 	// Create client instance of the DataLeakPrevention service.
 	service := dlp.NewDataLeakPreventionServiceClient(cl.Conn)

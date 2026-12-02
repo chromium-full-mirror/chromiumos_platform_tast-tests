@@ -49,7 +49,6 @@ func init() {
 			reportingutil.EventsAPIKeyPath,
 			reportingutil.ProdEventsAPIKeyPath,
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 		Params: []testing.Param{
 			{
@@ -147,7 +146,7 @@ func HeartbeatReporting(ctx context.Context, s *testing.State) {
 
 	policyClient := ps.NewPolicyServiceClient(cl.Conn)
 
-	serviceAccounts := []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)}
+	serviceAccounts := []string{s.RequiredVar(tape.ServiceAccount1)}
 	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, serviceAccounts)
 	if err != nil {
 		s.Fatal("Failed to create tape client: ", err)
