@@ -1,5 +1,5 @@
 {
-    "sha256sum": "ea6b7f2b52bc65dc752a1a90f8c8475acda5982816d2d4dcdce5d4355aa697e2",
-    "size": 820755986,
-    "url": "gs://refvm-images/2026-11/refvm-20261116_010449.qcow2"
+    "sha256sum": "efa330a08275f32649b197f1d7b384f5a17bcf2a3676350508ddff314593e8aa",
+    "size": 823572480,
+    "url": "gs://refvm-images/2026-12/refvm-20261202_010708.qcow2"
 }
