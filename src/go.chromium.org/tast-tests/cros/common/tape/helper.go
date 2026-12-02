@@ -23,10 +23,6 @@ const ServiceAccountVar = "tape.service_account_key"
 // ServiceAccount1 holds the location of service account credentials.
 const ServiceAccount1 = "tape.service_account1"
 
-// ServiceAccount2 holds the location of deprecated service account credentials.
-// Deprecated: Use ServiceAccount1; metadata OIDC authentication is used automatically when skylab-drone.json is absent.
-const ServiceAccount2 = "tape.service_account2"
-
 type clientOption struct {
 	client    *client
 	credsJSON []byte
