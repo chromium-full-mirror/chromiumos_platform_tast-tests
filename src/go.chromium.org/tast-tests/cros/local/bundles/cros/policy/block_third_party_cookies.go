@@ -10,8 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"go.chromium.org/tast-tests/cros/common/fixture"
@@ -116,25 +116,57 @@ func BlockThirdPartyCookies(ctx context.Context, s *testing.State) {
 	}
 	jsContent := string(jsBuffer)
 
+	const (
+		firstPartyCookieName  = "coooookie"
+		firstPartyCookieValue = "tasty"
+		thirdPartyCookieName  = "token"
+		thirdPartyCookieValue = "some_token"
+	)
+
+	var cookieState struct {
+		mu                  sync.Mutex
+		firstPartyReqCount  int
+		gotFirstPartyCookie bool
+		thirdPartyReqCount  int
+		gotThirdPartyCookie bool
+	}
+
 	// Serve the modified HTML content instead of the original file.
 	IPConfiguration.HandleFunc("/third_party_cookies.html", func(w http.ResponseWriter, req *http.Request) {
-		w.WriteHeader(200)
+		// Disable caching so repeated loads always hit the server and carry current cookies.
+		w.Header().Set("Cache-Control", "no-store")
+		c, err := req.Cookie(firstPartyCookieName)
+		hasCookie := err == nil && c.Value == firstPartyCookieValue
+		cookieState.mu.Lock()
+		cookieState.firstPartyReqCount++
+		cookieState.gotFirstPartyCookie = hasCookie
+		cookieState.mu.Unlock()
+		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, htmlContent)
 	})
 
 	// Serve the unmodified js content and set the third-party cookie.
 	localhostConfiguration.HandleFunc("/third_party_cookies.js", func(w http.ResponseWriter, req *http.Request) {
+		// Disable caching so the second page load re-requests this script to verify cookie transmission.
+		w.Header().Set("Cache-Control", "no-store")
+		c, err := req.Cookie(thirdPartyCookieName)
+		hasCookie := err == nil && c.Value == thirdPartyCookieValue
+		cookieState.mu.Lock()
+		cookieState.thirdPartyReqCount++
+		cookieState.gotThirdPartyCookie = hasCookie
+		cookieState.mu.Unlock()
+
 		// SameSite and Secure are mandatory for third-party cookies, that's why we are using https.
 		cookie := &http.Cookie{
-			Name:     "token",
-			Value:    "some_token",
+			Name:     thirdPartyCookieName,
+			Value:    thirdPartyCookieValue,
 			MaxAge:   3000,
 			Domain:   "localhost",
 			SameSite: http.SameSiteNoneMode,
 			Secure:   true,
 		}
 		http.SetCookie(w, cookie)
-		w.WriteHeader(200)
+		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, jsContent)
 	})
 
@@ -142,14 +174,14 @@ func BlockThirdPartyCookies(ctx context.Context, s *testing.State) {
 	// First party.
 	ipServer := https.StartServer(IPConfiguration)
 	if ipServer.Error != nil {
-		s.Fatal("Could not start https server: ", err)
+		s.Fatal("Could not start first-party HTTPS server: ", ipServer.Error)
 	}
 	defer ipServer.Close()
 
 	// Third party.
 	localhostServer := https.StartServer(localhostConfiguration)
 	if localhostServer.Error != nil {
-		s.Fatal("Could not start https server: ", err)
+		s.Fatal("Could not start third-party HTTPS server: ", localhostServer.Error)
 	}
 	defer localhostServer.Close()
 
@@ -158,6 +190,24 @@ func BlockThirdPartyCookies(ctx context.Context, s *testing.State) {
 
 	// Provide the third-party server's port in the html file.
 	htmlContent = strings.Replace(htmlContent, "LOCALHOST_PORT", localhostPort, 1)
+
+	// Clear any policies left active by a preceding test in the shared fixture before opening certificate settings.
+	if err := policyutil.ResetChrome(ctx, fdms, cr); err != nil {
+		s.Fatal("Failed to reset Chrome before certificate setup: ", err)
+	}
+
+	// Import the test CA certificate once for all subtests; ResetChrome preserves user certificates.
+	if err := https.ConfigureChromeToAcceptCertificate(ctx, localhostConfiguration, cr, tconn); err != nil {
+		faillog.DumpUITreeWithScreenshotWithTestAPIOnError(cleanupCtx, s.OutDir(), func() bool { return true }, tconn, "ui_tree_cert_setup")
+		s.Fatal("Failed to set certificate: ", err)
+	}
+
+	// Clear cookies via the browsingData API because policyutil.ResetChrome preserves browser cookies.
+	clearCookies := func(ctx context.Context) error {
+		return tconn.Eval(ctx, `tast.promisify(tast.bind(chrome.browsingData, 'removeCookies'))({"since": 0})`, nil)
+	}
+
+	testURL := "https://127.0.0.1:" + ipPort + "/third_party_cookies.html"
 
 	for _, param := range []struct {
 		name            string                    // name is the name of the test case.
@@ -195,24 +245,36 @@ func BlockThirdPartyCookies(ctx context.Context, s *testing.State) {
 			if err := policyutil.ResetChrome(ctx, fdms, cr); err != nil {
 				s.Fatal("Failed to clean up: ", err)
 			}
+			if err := clearCookies(ctx); err != nil {
+				s.Fatal("Failed to clear cookies: ", err)
+			}
+			defer func() {
+				if err := clearCookies(cleanupCtx); err != nil {
+					s.Log("Failed to clear cookies during cleanup: ", err)
+				}
+			}()
 
 			// Update policies.
 			if err := policyutil.ServeAndVerify(ctx, fdms, cr, []policy.Policy{param.policy}); err != nil {
 				s.Fatal("Failed to update policies: ", err)
 			}
 
-			defer faillog.DumpUITreeWithScreenshotOnError(cleanupCtx, s.OutDir(), s.HasError, cr, "ui_tree_"+param.name)
-
-			if err := https.ConfigureChromeToAcceptCertificate(ctx, localhostConfiguration, cr, tconn); err != nil {
-				s.Fatal("Failed to set certificate: ", err)
-			}
+			var openConns []*chrome.Conn
+			defer func() {
+				for i := len(openConns) - 1; i >= 0; i-- {
+					openConns[i].CloseTarget(cleanupCtx)
+					openConns[i].Close()
+				}
+			}()
+			// Register faillog after tab cleanup defer so LIFO dumps the active page before closing any tab.
+			defer faillog.DumpUITreeWithScreenshotWithTestAPIOnError(cleanupCtx, s.OutDir(), s.HasError, tconn, "ui_tree_"+param.name)
 
 			// Open cookies settings page.
 			conn, err := cr.NewConn(ctx, "chrome://settings/cookies")
 			if err != nil {
 				s.Fatal("Failed to open cookies settings: ", err)
 			}
-			defer conn.Close()
+			openConns = append(openConns, conn)
 
 			ui := uiauto.New(tconn)
 
@@ -235,62 +297,72 @@ func BlockThirdPartyCookies(ctx context.Context, s *testing.State) {
 				}
 			}
 
+			cookieState.mu.Lock()
+			cookieState.firstPartyReqCount = 0
+			cookieState.gotFirstPartyCookie = false
+			cookieState.thirdPartyReqCount = 0
+			cookieState.gotThirdPartyCookie = false
+			cookieState.mu.Unlock()
+
 			// Load page that sets one 127.0.0.1 first-party cookie and one localhost third-party cookie.
-			conn2, err := cr.NewConn(ctx, "https://127.0.0.1:"+ipPort+"/third_party_cookies.html")
+			conn2, err := cr.NewConn(ctx, testURL)
 			if err != nil {
 				s.Fatal("Failed to connect to the browser: ", err)
 			}
-			defer conn2.Close()
+			openConns = append(openConns, conn2)
 
-			// Check which cookies got created.
-			conn3, err := cr.NewConn(ctx, "chrome://settings/content/all")
+			var docCookie string
+			if err := conn2.Eval(ctx, "document.cookie", &docCookie); err != nil {
+				s.Fatal("Failed to read first-party cookie: ", err)
+			}
+			if !strings.Contains(docCookie, firstPartyCookieName+"="+firstPartyCookieValue) {
+				s.Errorf("First-party cookie not found in document.cookie: got %q", docCookie)
+			}
+
+			cookieState.mu.Lock()
+			firstReqCount1 := cookieState.firstPartyReqCount
+			gotFirstParty1 := cookieState.gotFirstPartyCookie
+			thirdReqCount1 := cookieState.thirdPartyReqCount
+			gotThirdParty1 := cookieState.gotThirdPartyCookie
+			cookieState.mu.Unlock()
+			if firstReqCount1 != 1 {
+				s.Fatalf("Unexpected first-party page request count on initial load: got %d, want 1", firstReqCount1)
+			}
+			if gotFirstParty1 {
+				s.Error("Unexpected first-party cookie sent on initial load before cookie was set")
+			}
+			if thirdReqCount1 != 1 {
+				s.Fatalf("Unexpected third-party script request count on initial load: got %d, want 1", thirdReqCount1)
+			}
+			if gotThirdParty1 {
+				s.Error("Unexpected third-party cookie sent on initial load before cookie was set")
+			}
+
+			// Load the page a second time to verify whether the first-party and third-party cookies are sent back.
+			conn3, err := cr.NewConn(ctx, testURL)
 			if err != nil {
 				s.Fatal("Failed to connect to the browser: ", err)
 			}
-			defer conn3.Close()
+			openConns = append(openConns, conn3)
 
-			localhostText := nodewith.NameStartingWith("localhost").Role(role.StaticText)
-			ipText := nodewith.NameStartingWith("127.0.0.1").Role(role.StaticText)
-			expandButton := nodewith.NameStartingWith("127.0.0.1").Role(role.Button).ClassName("icon-expand-more")
-			removeAllButton := nodewith.NameRegex(regexp.MustCompile(`^(?i)(Clear All Data|Clear all data|Delete all data)$`)).Role(role.Button)
-			confirmRemoveAllButton := nodewith.Name("Clear all").Role(role.Button)
+			cookieState.mu.Lock()
+			firstReqCount2 := cookieState.firstPartyReqCount
+			gotFirstParty2 := cookieState.gotFirstPartyCookie
+			thirdReqCount2 := cookieState.thirdPartyReqCount
+			gotThirdParty2 := cookieState.gotThirdPartyCookie
+			cookieState.mu.Unlock()
 
-			// Wait for the button to appear.
-			if err := ui.WaitUntilExists(removeAllButton)(ctx); err == nil {
-				info, err := ui.Info(ctx, removeAllButton)
-				if err == nil {
-					if info.Name == "Delete all data" {
-						confirmRemoveAllButton = nodewith.Name("Delete").Role(role.Button)
-						// Both Chrome and Chromium use "Delete all data" in M126+.
-						// The expand button may still exist in non-Google branded builds. Click it if present.
-						if err := ui.WithTimeout(2 * time.Second).WaitUntilExists(expandButton)(ctx); err == nil {
-							ui.LeftClick(expandButton)(ctx)
-						}
-					} else if info.Name == "Clear all data" {
-						// Older Chromium build
-						confirmRemoveAllButton = nodewith.Name("Clear").Role(role.Button)
-						// The expand button only exists in non-Google branded builds.
-						ui.LeftClick(expandButton)(ctx)
-					} else if info.Name == "Clear All Data" {
-						// Older Google Chrome build
-						confirmRemoveAllButton = nodewith.Name("Clear all").Role(role.Button)
-					}
-				}
+			if firstReqCount2 != 2 {
+				s.Fatalf("Unexpected first-party page request count on second load: got %d, want 2", firstReqCount2)
 			}
-
-			checkCookieExistence := ui.WaitUntilExists(localhostText)
-			if !param.wantCookie {
-				checkCookieExistence = ui.Gone(localhostText)
+			if !gotFirstParty2 {
+				s.Error("First-party cookie was not sent on second page load")
 			}
-
-			if err := uiauto.Combine("check_and_clear_cookies",
-				ui.WaitUntilExists(ipText),
-				checkCookieExistence,
-				ui.LeftClick(removeAllButton),
-				ui.WaitUntilExists(confirmRemoveAllButton),
-				ui.LeftClick(confirmRemoveAllButton),
-			)(ctx); err != nil {
-				s.Error("Failed to check and clean up cookies: ", err)
+			if thirdReqCount2 != 2 {
+				s.Fatalf("Unexpected third-party script request count on second load: got %d, want 2", thirdReqCount2)
+			}
+			if gotThirdParty2 != param.wantCookie {
+				s.Errorf("Unexpected third-party cookie state: got %v, want %v", gotThirdParty2, param.wantCookie)
 			}
 		})
 	}
