@@ -1230,29 +1230,104 @@ func startPdStressTask(ctx context.Context, h *firmware.Helper, timeout time.Dur
 	), nil
 }
 
+// ****** Console Utility Functions ******
+
+const (
+	consoleStressLogPath   = "/tmp/ec_stress_console.log"
+	consoleStressPrintMark = "print_ok"
+	consoleStressReadMark  = "read_ok"
+	// Keep message well below Zephyr's 180-byte CONFIG_SHELL_PRINTF_BUFF_SIZE
+	// after the timestamp and "Host: " prefix.
+	consoleStressMsg = "ec_stress_console_output_0123456789abcdef0123456789abcdef0123456789"
+)
+
+// supportsConsolePrint reports whether the EC implements EC_CMD_CONSOLE_PRINT
+// (0x00ac), which was added in Apr 2024 and is absent on older EC firmware.
+func supportsConsolePrint(ctx context.Context, h *firmware.Helper) bool {
+	const ecCmdConsolePrint = "0x00ac"
+	return h.DUT.Conn().CommandContext(ctx, "ectool", "cmdversions", ecCmdConsolePrint).Run() == nil
+}
+
+// buildConsoleStressCmd returns a bash loop that stresses EC console output
+// and buffer reads via host commands (avoiding Servo UART RX input, which does
+// not occur on field devices).
+func buildConsoleStressCmd() string {
+	const (
+		readEveryNPrints = 10
+		printIntervalSec = "0.1"
+	)
+	return strings.Join([]string{
+		"i=0;",
+		"while true; do",
+		fmt.Sprintf("ectool console_print %q && echo %s;", consoleStressMsg, consoleStressPrintMark),
+		fmt.Sprintf("if [ $((i %% %d)) -eq 0 ]; then ectool console >/dev/null && echo %s; fi;", readEveryNPrints, consoleStressReadMark),
+		"i=$((i+1));",
+		fmt.Sprintf("sleep %s;", printIntervalSec),
+		"done",
+	}, " ")
+}
+
+func verifyConsoleStressLog(ctx context.Context, h *firmware.Helper) error {
+	fs, err := getDutFs(ctx, h)
+	if err != nil {
+		return errors.Wrap(err, "failed to get fs client while stopping console task")
+	}
+	logOutput, err := fs.ReadFile(ctx, consoleStressLogPath)
+	if err != nil {
+		return errors.Wrap(err, "failed to read console stress log")
+	}
+	printCount := strings.Count(string(logOutput), consoleStressPrintMark)
+	readCount := strings.Count(string(logOutput), consoleStressReadMark)
+	testing.ContextLogf(ctx, "Console Stress Task Done; prints=%d reads=%d", printCount, readCount)
+	if printCount < 1 || readCount < 1 {
+		const maxLogBytes = 1024
+		snippet := string(logOutput)
+		if len(snippet) > maxLogBytes {
+			snippet = snippet[:maxLogBytes] + "... (truncated)"
+		}
+		testing.ContextLogf(ctx, "Console stress log output: %s", snippet)
+		if printCount < 1 {
+			return errors.New("failed to complete a console_print command")
+		}
+		return errors.New("failed to complete a console read")
+	}
+	return nil
+}
+
 func startConsoleStressTask(ctx context.Context, h *firmware.Helper, timeout time.Duration) (cancelfunc, error) {
 	testing.ContextLog(ctx, "Starting Console Stress Task")
-	if err := h.Servo.SetString(ctx, "ec_uart_regexp", "None"); err != nil {
-		return nil, errors.Wrap(err, "failed to clear EC UART Regexp")
+	if !supportsConsolePrint(ctx, h) {
+		testing.ContextLog(ctx, "Skipping console stress task: EC_CMD_CONSOLE_PRINT unsupported")
+		return func() error { return nil }, nil
 	}
-	var cmdCount = 0
-	return startTask(ctx, timeout,
-		func(consoleCtx context.Context) error {
-			const repeatCount = 10
-			// Use parent ctx so an in-flight dut-control batch completes cleanly
-			// before startTask exits on consoleCtx cancellation.
-			if err := h.ServoProxy.RunCommandQuiet(ctx, true, "dut-control", "ec_uart_cmd:version", "sleep:0.2", "ec_uart_cmd:powerinfo", "sleep:0.2", fmt.Sprintf("--repeat=%v", repeatCount), fmt.Sprintf("--port=%d", h.ServoProxy.GetPort())); err != nil {
-				return err
+
+	cmd := buildConsoleStressCmd()
+	remoteConsoleStressCancel, err := startBackgroundProcess(ctx, h, cmd, consoleStressLogPath, timeout)
+	if err != nil {
+		return nil, errors.Wrap(err, "failed to start console stress task")
+	}
+
+	var (
+		once   sync.Once
+		retErr error
+	)
+	return func() error {
+		once.Do(func() {
+			if err := remoteConsoleStressCancel(); err != nil {
+				retErr = errors.Wrap(err, "failed to stop console stress task")
+				return
 			}
-			cmdCount += 2 * repeatCount
-			testing.ContextLogf(ctx, "Console Stress Commands #%v", cmdCount)
-			return nil
-		},
-		func(consoleCtx context.Context) error {
-			testing.ContextLogf(ctx, "Console Stress Task Done; %v Commands", cmdCount)
-			return nil
-		},
-	), nil
+			if rebooted, err := dutRebooted(ctx, h); err != nil {
+				retErr = err
+				return
+			} else if rebooted {
+				// No cleanup or checks needed if dut rebooted.
+				return
+			}
+			retErr = verifyConsoleStressLog(ctx, h)
+		})
+		return retErr
+	}, nil
 }
 
 func getParams(s *testing.State) ecStressParams {
@@ -1420,6 +1495,15 @@ func EcStress(ctx context.Context, s *testing.State) {
 		defer flashStressTaskCancel()
 	}
 
+	var consoleStressTaskCancel cancelfunc
+	if params.console {
+		consoleStressTaskCancel, err = startConsoleStressTask(ctx, h, stressPeriod+timeoutPadding)
+		if err != nil {
+			s.Fatal("Failed to start console stress task: ", err)
+		}
+		defer consoleStressTaskCancel()
+	}
+
 	var suspendStressTaskCancel cancelfunc
 	if params.suspend {
 		if params.keyscan {
@@ -1463,15 +1547,6 @@ func EcStress(ctx context.Context, s *testing.State) {
 		defer pdStressTaskCancel()
 	}
 
-	var consoleStressTaskCancel cancelfunc
-	if params.console {
-		consoleStressTaskCancel, err = startConsoleStressTask(ctx, h, stressPeriod+timeoutPadding)
-		if err != nil {
-			s.Fatal("Failed to start console stress task: ", err)
-		}
-		defer consoleStressTaskCancel()
-	}
-
 	s.Logf("Waiting %v seconds while EC is being stressed", stressPeriod.Seconds())
 	// GoBigSleepLint: Wait while EC is being stressed
 	if err := testing.Sleep(ctx, stressPeriod); err != nil {
@@ -1479,12 +1554,6 @@ func EcStress(ctx context.Context, s *testing.State) {
 	}
 
 	s.Log("Stress period over, cleaning up")
-
-	if params.console {
-		if err := consoleStressTaskCancel(); err != nil {
-			s.Error("console stress task failure: ", err)
-		}
-	}
 
 	if params.pd {
 		if err := pdStressTaskCancel(); err != nil {
@@ -1510,6 +1579,12 @@ func EcStress(ctx context.Context, s *testing.State) {
 	if params.flash {
 		if err := flashStressTaskCancel(); err != nil {
 			s.Error("flash stress task failure: ", err)
+		}
+	}
+
+	if params.console {
+		if err := consoleStressTaskCancel(); err != nil {
+			s.Error("console stress task failure: ", err)
 		}
 	}
 
