@@ -35,7 +35,6 @@ func init() {
 		Fixture:      fixture.CleanOwnership,
 		VarDeps: []string{
 			tape.ServiceAccount1,
-			tape.ServiceAccount2,
 		},
 		ServiceDeps: []string{
 			"tast.cros.arc.MGSService",
@@ -64,7 +63,7 @@ func ManagedGuestSessionAppInstall(ctx context.Context, s *testing.State) {
 	ctx, cancel := ctxutil.Shorten(ctx, 2*time.Minute)
 	defer cancel()
 
-	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1), s.RequiredVar(tape.ServiceAccount2)})
+	tapeClient, err := tape.GetClientFromLocalCredentials(ctx, []string{s.RequiredVar(tape.ServiceAccount1)})
 	if err != nil {
 		s.Fatal("Failed to create tape client: ", err)
 	}
