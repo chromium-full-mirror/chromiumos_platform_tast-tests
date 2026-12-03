@@ -662,26 +662,6 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 
 			collaborationRE = regexp.MustCompile(`\bDocs\b`)
 
-			// Enable docs blocker extension to force Docs in offline mode after docs
-			// is loaded.
-			docsBlockerConn, err := cuj.GetDocsBlockerConn(ctx, cr)
-			if err != nil {
-				return errors.Wrap(err, "failed to get docs blocker conn")
-			}
-			defer docsBlockerConn.Close()
-
-			if err := docsBlockerConn.Eval(ctx, "ForceDocsOffline(true)", nil); err != nil {
-				return errors.Wrap(err, "failed to call docs blocker to block Docs")
-			}
-			docsBlockerCleanupCtx := ctx
-			ctx, cancel = ctxutil.Shorten(ctx, 15*time.Second)
-			defer cancel()
-			defer func(ctx context.Context) {
-				if err := docsBlockerConn.Eval(ctx, "ForceDocsOffline(false)", nil); err != nil {
-					testing.ContextLog(ctx, "Failed to call docs blocker to restore: ", err)
-				}
-			}(docsBlockerCleanupCtx)
-
 			if err := googledocs.ShowTheDocMenus(tconn, kw)(ctx); err != nil {
 				return errors.Wrap(err, "failed to show the doc menus")
 			}
@@ -1062,17 +1042,6 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 						return errors.Wrap(err, "failed to repeat mouse scroll")
 					}
 				}
-			}
-
-			// Enable docsBlocker extension again to restore Google Docs.
-			docsBlockerConn, err := cuj.GetDocsBlockerConn(ctx, cr)
-			if err != nil {
-				return errors.Wrap(err, "failed to get docs blocker conn")
-			}
-			defer docsBlockerConn.Close()
-
-			if err := docsBlockerConn.Eval(ctx, "ForceDocsOffline(false)", nil); err != nil {
-				testing.ContextLog(ctx, "Failed to call docs blocker to restore: ", err)
 			}
 
 			if err := kw.Accel(ctx, "Alt+Tab"); err != nil {

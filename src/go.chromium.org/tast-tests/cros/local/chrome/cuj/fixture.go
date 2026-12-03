@@ -43,12 +43,10 @@ import (
 	pUtil "go.chromium.org/tast-tests/cros/local/power/util"
 	"go.chromium.org/tast-tests/cros/local/screenshot"
 	"go.chromium.org/tast-tests/cros/local/scx"
-	"go.chromium.org/tast-tests/cros/local/sysutil"
 	"go.chromium.org/tast-tests/cros/local/ui/cujrecorder"
 	"go.chromium.org/tast-tests/cros/local/wpr"
 	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
-	"go.chromium.org/tast/core/fsutil"
 	"go.chromium.org/tast/core/testing"
 )
 
@@ -168,15 +166,6 @@ var extraFeaturesVar = testing.RegisterVarString(
 	"",
 	"A comma separated list of extra features to be passed into Chrome",
 )
-
-// DocsBlocker extension files.
-var docsBlockerFiles = []string{
-	"docs_blocker/background.js",
-	"docs_blocker/manifest.json",
-}
-
-// DocsBlocker extension ID.
-var docsBlockerExtensionID = "lanldddoamfhbgpgmmlckdklilaggblp"
 
 // EnableRealCameraVar is a runtime variable that specifies
 // whether to enable real camera if the fixture uses a fake camera.
@@ -313,14 +302,12 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("PreferConstantFrameRate"),
 			),
 			useEnterprisePool: true,
-			docsBlocker:       true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -438,7 +425,7 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         append(docsBlockerFiles, lowResFakeCameraFileName),
+		Data:         []string{lowResFakeCameraFileName},
 		Impl: &loggedInToCUJUserFixture{
 			keepState:          true,
 			fakeCamera:         true,
@@ -472,13 +459,11 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("PreferConstantFrameRate"),
 			),
-			docsBlocker: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -496,13 +481,11 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("PreferConstantFrameRate", "VsyncDecoding"),
 			),
-			docsBlocker: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -519,14 +502,12 @@ func init() {
 			"vincentchiang@chromium.org",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("PreferConstantFrameRate"),
 			),
-			disableARC:  true,
-			docsBlocker: true,
+			disableARC: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -545,7 +526,6 @@ func init() {
 			"cros-pe-pnp@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
@@ -559,7 +539,6 @@ func init() {
 				),
 				chrome.DisableFeatures("CrOSLateBootAudioStyleTransfer"),
 			),
-			docsBlocker: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -578,7 +557,6 @@ func init() {
 			"cros-pe-pnp@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
@@ -591,7 +569,6 @@ func init() {
 					"FeatureManagementVideoConference",
 				),
 			),
-			docsBlocker: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -609,13 +586,11 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("PreferConstantFrameRate"),
 			),
-			docsBlocker:        true,
 			enableBatterySaver: true,
 		},
 		Parent:          "prepareForCUJ",
@@ -650,14 +625,12 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("PreferConstantFrameRate"),
 			),
-			docsBlocker: true,
-			scxType:     scx.TypeScxCentral,
+			scxType: scx.TypeScxCentral,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -719,14 +692,12 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("PreferConstantFrameRate"),
 				chrome.ExtraArgs("--enable-field-trial-config"),
 			),
-			docsBlocker: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -960,14 +931,12 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("PreferConstantFrameRate"),
 			),
 			disableARC:               true,
-			docsBlocker:              true,
 			mlbenchmarkDataDirectory: true,
 		},
 		Parent:          "prepareForCUJ",
@@ -1114,13 +1083,11 @@ func init() {
 			"cros-odml-foundations-eng@google.com",
 		},
 		BugComponent: "b:1445284",
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
 				chrome.EnableFeatures("CoralFeature"),
 			),
-			docsBlocker: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -1297,7 +1264,6 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
@@ -1311,8 +1277,7 @@ func init() {
 				),
 				chrome.DisableFeatures(WebUIOmniboxOptimizationFeatures...),
 			),
-			disableARC:  true,
-			docsBlocker: true,
+			disableARC: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -1329,7 +1294,6 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
@@ -1345,8 +1309,7 @@ func init() {
 				),
 				chrome.DisableFeatures(WebUIOmniboxOptimizationFeatures...),
 			),
-			disableARC:  true,
-			docsBlocker: true,
+			disableARC: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -1363,7 +1326,6 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
@@ -1379,8 +1341,7 @@ func init() {
 				),
 				chrome.DisableFeatures(WebUIOmniboxOptimizationFeatures...),
 			),
-			disableARC:  true,
-			docsBlocker: true,
+			disableARC: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -1397,7 +1358,6 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
@@ -1413,8 +1373,7 @@ func init() {
 				),
 				chrome.EnableFeatures(WebUIOmniboxOptimizationFeatures...),
 			),
-			disableARC:  true,
-			docsBlocker: true,
+			disableARC: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -1431,7 +1390,6 @@ func init() {
 			"cros-sw-perf@google.com",
 		},
 		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
-		Data:         docsBlockerFiles,
 		Impl: &loggedInToCUJUserFixture{
 			chromeExtraOpts: append(
 				webRTCOpts,
@@ -1447,8 +1405,7 @@ func init() {
 				),
 				chrome.EnableFeatures(WebUIOmniboxOptimizationFeatures...),
 			),
-			disableARC:  true,
-			docsBlocker: true,
+			disableARC: true,
 		},
 		Parent:          "prepareForCUJ",
 		SetUpTimeout:    setUpTimeout,
@@ -1505,47 +1462,6 @@ func init() {
 		PreTestTimeout:  CPUStabilizationTimeout,
 		PostTestTimeout: postTestTimeout,
 	})
-}
-
-func prepareDocsBlockerExtension(s *testing.FixtState) (string, error) {
-	extDir, err := os.MkdirTemp("", "docs_blocker_extension")
-	if err != nil {
-		return "", errors.Wrap(err, "failed to create temporary directory for DocsBlockerExtension")
-	}
-
-	if err := os.Chown(extDir, int(sysutil.ChronosUID), int(sysutil.ChronosGID)); err != nil {
-		return "", errors.Wrap(err, "failed to chown DocsBlockerExtension dir")
-	}
-
-	for _, file := range docsBlockerFiles {
-		dst := filepath.Join(extDir, filepath.Base(file))
-		if err := fsutil.CopyFile(s.DataPath(file), dst); err != nil {
-			return "", errors.Wrapf(err, "failed to copy %q file to %q", file, extDir)
-		}
-
-		if err := os.Chown(dst, int(sysutil.ChronosUID), int(sysutil.ChronosGID)); err != nil {
-			return "", errors.Wrapf(err, "failed to chown %q", file)
-		}
-	}
-
-	return extDir, nil
-}
-
-// GetDocsBlockerConn returns a connection to the DocsBlocker background page
-// and waits for the background page to finish loading before it returns.
-func GetDocsBlockerConn(ctx context.Context, cr *chrome.Chrome) (*chrome.Conn, error) {
-	bgURL := "chrome-extension://" + docsBlockerExtensionID + "/background.js"
-
-	conn, err := cr.NewConnForTarget(ctx, chrome.MatchTargetURL(bgURL))
-	if err != nil {
-		return nil, errors.Wrap(err, "DocsBlocker extension not found")
-	}
-
-	if err = conn.WaitForExpr(ctx, `typeof keepAliveTimerId === "number" && keepAliveTimerId !== 0`); err != nil {
-		conn.Close()
-		return nil, errors.Wrap(err, "failed to wait for DocsBlocker extension")
-	}
-	return conn, nil
 }
 
 func loginCreds(s *testing.FixtState, useEnterprisePool bool) (credconfig.Creds, error) {
@@ -1805,7 +1721,6 @@ type loggedInToCUJUserFixture struct {
 	fdms               *fakedms.FakeDMS
 	fakeCamera         bool
 	fakeCameraFileName string
-	docsBlocker        bool
 	disableARC         bool
 	arcSupported       bool // Use ARCSupported flag instead of ARCEnabled.
 	enableChromeVox    bool
@@ -1869,16 +1784,8 @@ func (f *loggedInToCUJUserFixture) SetUp(ctx context.Context, s *testing.FixtSta
 	}(screenshotCtx)
 
 	func() {
-		var docsBlockerExtDir string
 		var err error
 		var funcCompleted bool
-
-		if f.docsBlocker {
-			docsBlockerExtDir, err = prepareDocsBlockerExtension(s)
-			if err != nil {
-				s.Fatal("Failed to prepare DocsBlockerExtension: ", err)
-			}
-		}
 
 		creds, err := loginCreds(s, f.useEnterprisePool)
 		if err != nil {
@@ -1985,10 +1892,6 @@ func (f *loggedInToCUJUserFixture) SetUp(ctx context.Context, s *testing.FixtSta
 		if extraFeatures != "" {
 			testing.ContextLog(ctx, "Enabling additional features: ", extraFeatures)
 			opts = append(opts, chrome.EnableFeatures(strings.Split(extraFeatures, ",")...))
-		}
-
-		if f.docsBlocker {
-			opts = append(opts, chrome.UnpackedExtension(docsBlockerExtDir))
 		}
 
 		if f.fakeCamera && strings.ToLower(EnableRealCameraVar.Value()) != "true" {
