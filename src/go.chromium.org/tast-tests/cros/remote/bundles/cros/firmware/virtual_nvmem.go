@@ -111,9 +111,10 @@ func init() {
 			Name:              "wv_rot_ti50",
 			ExtraHardwareDeps: hwdep.D(hwdep.HasGSCTi50()),
 			Val: virtualNvmemParam{
-				space:  5,
-				length: 192,
-				status: virtualNvmemReadSuccess,
+				space:    5,
+				length:   192,
+				okZeroes: true,
+				status:   virtualNvmemReadSuccess,
 			},
 		}, {
 			Name: "factory_config",
