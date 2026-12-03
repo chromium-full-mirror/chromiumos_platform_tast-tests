@@ -5,6 +5,7 @@
 package nearbyshare
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"regexp"
@@ -217,7 +218,8 @@ func (f *nearbyRemoteFixture) SetUp(ctx context.Context, s *testing.FixtState) i
 		s.Fatal("Failed to get Android's IP address on the wificell network: ", err)
 	}
 
-	phoneIPAddress := fmt.Sprintf("%s:%d", strings.TrimSpace(string(out)), 5555)
+	const adbTCPPort = 5555
+	phoneIPAddress := fmt.Sprintf("%s:%d", strings.TrimSpace(string(out)), adbTCPPort)
 	s.Logf("Android IP Address is: %s", phoneIPAddress)
 
 	// Storing adb connection information
@@ -237,8 +239,8 @@ func (f *nearbyRemoteFixture) SetUp(ctx context.Context, s *testing.FixtState) i
 
 	// Enable adb-over-tcp on the Android device with the serial number we are using this test run.
 	s.Log("Setting up adb-over-tcp on the Android device")
-	if err = d2.CommandContext(ctx, "adb", "-s", companions[0].SerialNumber, "tcpip", "5555").Run(ssh.DumpLogOnError); err != nil {
-		s.Fatal("Failed to enable adb-over-tcp on Android phone")
+	if err := f.enableADBOverTCP(ctx, adbTCPPort); err != nil {
+		s.Fatal("Failed to enable adb-over-tcp on Android phone: ", err)
 	}
 
 	// Return phone IP Address to the local fixture.
@@ -321,4 +323,94 @@ func (f *nearbyRemoteFixture) gmsCoreVersions(ctx context.Context) ([]int, error
 		versions = append(versions, version)
 	}
 	return versions, nil
+}
+
+const adbCmdTimeout = 10 * time.Second
+
+type adbTCPClient interface {
+	// tcpip switches adbd to TCP mode on port and returns trimmed stderr on error.
+	tcpip(ctx context.Context, port int) (string, error)
+	waitForDevice(ctx context.Context) error
+	prop(ctx context.Context, name string) (string, error)
+}
+
+type sshADBClient struct {
+	conn   *ssh.Conn
+	serial string
+}
+
+func (c sshADBClient) tcpip(ctx context.Context, port int) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, adbCmdTimeout)
+	defer cancel()
+	var stderr bytes.Buffer
+	cmd := c.conn.CommandContext(ctx, "adb", "-s", c.serial, "tcpip", strconv.Itoa(port))
+	cmd.Stderr = &stderr
+	err := cmd.Run(ssh.DumpLogOnError)
+	return strings.TrimSpace(stderr.String()), err
+}
+
+func (c sshADBClient) waitForDevice(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, adbCmdTimeout)
+	defer cancel()
+	return c.conn.CommandContext(ctx, "adb", "-s", c.serial, "wait-for-device").Run(ssh.DumpLogOnError)
+}
+
+func (c sshADBClient) prop(ctx context.Context, name string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, adbCmdTimeout)
+	defer cancel()
+	out, err := c.conn.CommandContext(ctx, "adb", "-s", c.serial, "shell", "getprop", name).Output(ssh.DumpLogOnError)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// enableADBOverTCP enables ADB over TCP on the specified port on the companion
+// Android device.
+func (f *nearbyRemoteFixture) enableADBOverTCP(ctx context.Context, port int) error {
+	return enableADBOverTCP(ctx, port, sshADBClient{
+		conn:   f.labstationConn,
+		serial: f.serialNumber,
+	}, &testing.PollOptions{
+		Timeout:  30 * time.Second,
+		Interval: 2 * time.Second,
+	})
+}
+
+// enableADBOverTCP enables ADB over TCP using client, handling the AOSP adbd
+// restart race where `adb tcpip <port>` sets service.adb.tcp.port and tears
+// down USB before the host receives A_OKAY, causing `error: closed` on stderr
+// even though TCP mode was successfully enabled.
+func enableADBOverTCP(ctx context.Context, port int, client adbTCPClient, pollOpts *testing.PollOptions) error {
+	portStr := strconv.Itoa(port)
+	return testing.Poll(ctx, func(ctx context.Context) error {
+		stderr, err := client.tcpip(ctx, port)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return errors.Wrapf(err, "adb tcpip %d failed (stderr: %q)", port, stderr)
+		}
+
+		testing.ContextLogf(ctx, "adb tcpip %d failed (stderr: %q): %v; waiting for USB re-enumeration", port, stderr, err)
+
+		if waitErr := client.waitForDevice(ctx); waitErr != nil {
+			return errors.Wrapf(waitErr, "device did not reconnect after adb tcpip %d failed (stderr: %q)", port, stderr)
+		}
+
+		if strings.Contains(stderr, "error: closed") {
+			gotPort, propErr := client.prop(ctx, "service.adb.tcp.port")
+			switch {
+			case propErr == nil && gotPort == portStr:
+				testing.ContextLogf(ctx, "Verified service.adb.tcp.port=%s after adbd restart disconnect race", portStr)
+				return nil
+			case propErr != nil:
+				testing.ContextLog(ctx, "Failed to verify service.adb.tcp.port after adb tcpip disconnect: ", propErr)
+			default:
+				testing.ContextLogf(ctx, "service.adb.tcp.port=%q after adb tcpip disconnect, want %q; retrying", gotPort, portStr)
+			}
+		}
+
+		return errors.Wrapf(err, "adb tcpip %d failed (stderr: %q)", port, stderr)
+	}, pollOpts)
 }
