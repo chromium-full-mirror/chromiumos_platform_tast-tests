@@ -197,6 +197,26 @@ func (ar *ScopedAutoRelease) Reset(ctx context.Context) error {
 	return ar.tconn.Eval(ctx, "tast.automation.setAutoRelease(false)", nil)
 }
 
+// WithPaused returns an action that disables auto-release (cancelling any
+// pending teardown without waking the desktop tree) while act runs, then
+// re-enables auto-release. Non-reentrant; must not be called after Reset.
+func (ar *ScopedAutoRelease) WithPaused(act Action) Action {
+	return func(ctx context.Context) error {
+		if err := ar.tconn.Eval(ctx, "tast.automation.setAutoRelease(false, true)", nil); err != nil {
+			return errors.Wrap(err, "failed to pause automation auto-release")
+		}
+		cleanupCtx := ctx
+		ctx, cancel := ctxutil.Shorten(ctx, time.Second)
+		defer cancel()
+		defer func(ctx context.Context) {
+			if err := ar.tconn.Eval(ctx, "tast.automation.setAutoRelease(true)", nil); err != nil {
+				testing.ContextLog(ctx, "Failed to resume automation auto-release: ", err)
+			}
+		}(cleanupCtx)
+		return act(ctx)
+	}
+}
+
 // evalQuery runs finder query q and body in one async JS try/finally block so
 // Go-side timeouts cannot leak desktopRefCount. The outer getDesktop/releaseDesktop
 // keeps desktop pinned across body (e.g., async BoundsForRange and multi-query Select).

@@ -410,12 +410,16 @@ tast.automation = (() => {
        await waitPendingRelease();
      },
 
-     "setAutoRelease": (newAutoRelease) => {
+     "setAutoRelease": (newAutoRelease, cancelPending = false) => {
        autoRelease = newAutoRelease;
+       if (!autoRelease && cancelPending && timerId) {
+         clearTimeout(timerId);
+         timerId = undefined;
+       }
        if (autoRelease && desktop && desktopRefCount === 0) {
          scheduleRelease();
        }
-       // Leave any pending timerId running when disabling autoRelease so an
+       // Unless cancelPending is set, leave any pending timerId running so an
        // already-scheduled teardown still completes unless getDesktop() cancels it.
      },
   };
