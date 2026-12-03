@@ -393,16 +393,6 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 
 	defer faillog.DumpUITreeWithScreenshotOnError(closeCtx, outDir, func() bool { return retErr != nil }, cr, "ui_dump")
 
-	// Autorelease the automation tree when it is not used so that excessive
-	// automation events runs do not consume too much cpu/power.
-	// (This was originally added for Lacros in the context of b/278649596
-	// but removing it now might regress the benchmark.)
-	automationAutoRelease, err := uiauto.NewScopedAutoRelease(ctx, tconn)
-	if err != nil {
-		return pv, errors.Wrap(err, "failed to create automation ScopedAutoRelease")
-	}
-	defer automationAutoRelease.Reset(ctx)
-
 	if err := cuj.ExpandCreateDumpSection(ctx, tconn); err != nil {
 		return pv, errors.Wrap(err, "failed to expand Create Dump section of chrome://webrtc-internals")
 	}
@@ -624,6 +614,30 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 		}
 	}(cleanUpDocCtx)
 
+	// Autorelease the automation tree when it is not used so that excessive
+	// automation events do not consume too much cpu/power during recording.
+	// (This was originally added for Lacros in the context of b/278649596
+	// but removing it now might regress the benchmark.)
+	automationAutoRelease, err := uiauto.NewScopedAutoRelease(ctx, tconn)
+	if err != nil {
+		return pv, errors.Wrap(err, "failed to create automation ScopedAutoRelease")
+	}
+	autoReleaseReset := false
+	resetAutoRelease := func(ctx context.Context) {
+		if autoReleaseReset {
+			return
+		}
+		if err := uiauto.Combine("reset automation auto-release and wake desktop tree",
+			automationAutoRelease.Reset,
+			ui.Exists(nodewith.Root()),
+		)(ctx); err != nil {
+			testing.ContextLog(ctx, "Failed to restore automation desktop tree: ", err)
+			return
+		}
+		autoReleaseReset = true
+	}
+	defer resetAutoRelease(closeCtx)
+
 	if err := recorder.Run(ctx, func(ctx context.Context) (retErr error) {
 		// Open up the collab window inside the recorder to collect
 		// PageLoad.PaintTiming.NavigationToFirstContentfulPaint.
@@ -726,6 +740,11 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 		}
 
 		isPresenting := false
+		// Wait for Meet's web tree to repopulate after auto-release before checking absence.
+		screenSharingStopped := uiauto.Combine("check if screen sharing stopped",
+			ui.WithTimeout(longUITimeout).WaitUntilExists(meetRootWebArea),
+			ui.EnsureGoneFor(googlemeet.StopPresentingButton, 5*time.Second),
+		)
 		presentingCleanupCtx := ctx
 		ctx, cancel = ctxutil.Shorten(ctx, 15*time.Second)
 		defer cancel()
@@ -996,7 +1015,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 
 			// Toggle the Google Docs File menu button for press and
 			// release metrics.
-			if err := toggleFileMenuButton(ctx, collaborationConn, tconn, kw, ui, pc); err != nil {
+			if err := toggleFileMenuButton(ctx, collaborationConn, tconn, kw, ui, pc, automationAutoRelease); err != nil {
 				return errors.Wrap(err, "failed to toggle file menu button")
 			}
 
@@ -1054,7 +1073,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 					return errors.Wrap(err, "failed to stop snapshot for Google Docs")
 				}
 			}
-			if meet.Present && isPresenting && ui.Gone(googlemeet.StopPresentingButton)(ctx) == nil {
+			if meet.Present && isPresenting && screenSharingStopped(ctx) == nil {
 				testing.ContextLog(ctx, "The connection lost, restart screen sharing and turn on camera")
 				recorder.CustomScreenshot(ctx)
 
@@ -1077,10 +1096,10 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 						return errors.Wrap(err, "failed to get info for the videos")
 					}
 					if len(videos) != expectedParticipantCount {
-						return errors.Wrapf(err, "the number of videos is not expected, want %v; got %v", expectedParticipantCount, len(videos))
+						return errors.Errorf("the number of videos is not expected, want %v; got %v", expectedParticipantCount, len(videos))
 					}
 					return nil
-				}, &testing.PollOptions{Timeout: time.Minute, Interval: 10 * time.Second}); err != nil {
+				}, &testing.PollOptions{Timeout: time.Minute, Interval: 5 * time.Second}); err != nil {
 					testing.ContextLog(ctx, "Failed to wait for videos to load: ", err)
 				}
 
@@ -1162,7 +1181,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 				return err
 			}
 			// Ensure MouseClick, LCP2 and ADF metrics are generated.
-			if err := generateMetrics(ctx, collaborationConn, tconn, kw, ui, pc, inTabletMode); err != nil {
+			if err := generateMetrics(ctx, collaborationConn, tconn, kw, ui, pc, automationAutoRelease, inTabletMode); err != nil {
 				return err
 			}
 
@@ -1216,7 +1235,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 				return err
 			}
 			// Ensure MouseClick, LCP2 and ADF metrics are generated.
-			if err := generateMetrics(ctx, collaborationConn, tconn, kw, ui, pc, inTabletMode); err != nil {
+			if err := generateMetrics(ctx, collaborationConn, tconn, kw, ui, pc, automationAutoRelease, inTabletMode); err != nil {
 				return err
 			}
 			endSheetsInteractions(ctx)
@@ -1263,7 +1282,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			testing.ContextLog(ctx, "Dismiss prompt did not start")
 		}
 		if err := meetHelper.CheckParticipantCount(ctx, expectedParticipantCount); err != nil {
-			if isPresenting && ui.Gone(googlemeet.StopPresentingButton)(ctx) == nil {
+			if isPresenting && screenSharingStopped(ctx) == nil {
 				return errors.Wrap(err, "the number of bots is unexpected, screen sharing is interrupted")
 			}
 			return errors.Wrap(err, "the number of bots is unexpected, the bond server may have lost bots")
@@ -1273,6 +1292,10 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 	}); err != nil {
 		return pv, errors.Wrap(err, "failed to conduct the recorder task")
 	}
+
+	// Disable auto-release after recording and wake the desktop tree so cleanup
+	// UI actions do not race with a pending teardown.
+	resetAutoRelease(ctx)
 
 	// Before recording the metrics, check if there is any tab crashed.
 	if err := assertTabActive(ctx); err != nil {
@@ -1436,11 +1459,13 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 
 // toggleFileMenuButton toggles the "File" menu button for press and release metrics.
 func toggleFileMenuButton(ctx context.Context, conn *chrome.Conn, tconn *chrome.TestConn, kw *input.KeyboardEventWriter,
-	ui *uiauto.Context, pc pointer.Context) error {
+	ui *uiauto.Context, pc pointer.Context, autoRelease *uiauto.ScopedAutoRelease) error {
 	if err := webutil.WaitForQuiescence(ctx, conn, time.Minute); err != nil {
 		return errors.Wrap(err, "failed to wait for the page to quiesce")
 	}
-	return uiauto.NamedCombine("toggle file menu button",
+
+	// Prevent auto-release from tearing down the tree during the JS-driven click.
+	return autoRelease.WithPaused(uiauto.NamedCombine("toggle file menu button",
 		// Show the menus before clicking the File menu button.
 		// If the menus are not shown, the File menu button may not be clickable.
 		// If the Google Docs window exists, show the doc menus.
@@ -1450,7 +1475,7 @@ func toggleFileMenuButton(ctx context.Context, conn *chrome.Conn, tconn *chrome.
 		// If the Google Sheets window exists, show the sheet menus.
 		uiauto.IfSuccessThen(ui.Exists(googledocs.SheetsWindow), googledocs.ShowTheSheetMenus(tconn)),
 		googledocs.ClickFileMenuButtonWithJS(conn, tconn, ui, pc),
-	)(ctx)
+	))(ctx)
 }
 
 // ensureElementGetsScrolled ensures element gets scrolled.
@@ -1517,9 +1542,9 @@ func scrollDownPage(ctx context.Context, conn *chrome.Conn, kw *input.KeyboardEv
 
 // generateMetrics generates metrics by interacting with the page and the Ash UI.
 func generateMetrics(ctx context.Context, conn *chrome.Conn, tconn *chrome.TestConn, kw *input.KeyboardEventWriter,
-	ui *uiauto.Context, pc pointer.Context, inTabletMode bool) error {
+	ui *uiauto.Context, pc pointer.Context, autoRelease *uiauto.ScopedAutoRelease, inTabletMode bool) error {
 	// Collect mouse events by toggling "File" button.
-	if err := toggleFileMenuButton(ctx, conn, tconn, kw, ui, pc); err != nil {
+	if err := toggleFileMenuButton(ctx, conn, tconn, kw, ui, pc, autoRelease); err != nil {
 		return errors.Wrap(err, "failed to toggle the File menu button")
 	}
 	// Navigate away to record PageLoad.PaintTiming.NavigationToLargestContentfulPaint2.

@@ -30,11 +30,11 @@ import (
 )
 
 var (
+	meetRootWebArea = nodewith.NameContaining("Meet").Role(role.RootWebArea)
 	// BlurBackgroundFinder is the finder of blurring background effect.
-	BlurBackgroundFinder = nodewith.Name("Blur your background").Role(role.ToggleButton).Focusable()
+	BlurBackgroundFinder = nodewith.Name("Blur your background").Role(role.ToggleButton).Focusable().Ancestor(meetRootWebArea)
 	// TurnOffEffectsFinder is the finder of turning off visual effects.
-	TurnOffEffectsFinder = nodewith.Name("Turn off visual effects").Focusable()
-	meetRootWebArea      = nodewith.NameContaining("Meet").Role(role.RootWebArea)
+	TurnOffEffectsFinder = nodewith.Name("Turn off visual effects").Focusable().Ancestor(meetRootWebArea)
 )
 
 type zoomLevel struct {
@@ -181,7 +181,7 @@ func SetBrowserZoomToFitWidth(ctx context.Context, kw *input.KeyboardEventWriter
 // SetVisualEffects sets the given visual effect.
 func SetVisualEffects(ui *uiauto.Context, effect *nodewith.Finder) uiauto.Action {
 	uiLongWait := ui.WithTimeout(time.Minute)
-	effectsItem := nodewith.Name("Backgrounds and effects").Role(role.MenuItem)
+	effectsItem := nodewith.Name("Backgrounds and effects").Role(role.MenuItem).Ancestor(meetRootWebArea)
 	effectsHeading := nodewith.Name("Backgrounds and effects").Role(role.Heading).Ancestor(meetRootWebArea)
 	sidePanel := nodewith.Name("Side panel").Role(role.Complementary).Ancestor(meetRootWebArea)
 	closeButton := nodewith.Name("Close").Role(role.Button).Ancestor(sidePanel).Focusable().First()
@@ -205,16 +205,23 @@ func SetVisualEffects(ui *uiauto.Context, effect *nodewith.Finder) uiauto.Action
 }
 
 func doDefaultMoreOptions(ui *uiauto.Context) uiauto.Action {
-	moreOptionsFinder := nodewith.Name("More options").Role(role.PopUpButton)
-	callOptionsMenu := nodewith.Name("Call options").Role(role.Menu)
+	uiLongWait := ui.WithTimeout(time.Minute)
+	moreOptionsFinder := nodewith.Name("More options").Role(role.PopUpButton).Ancestor(meetRootWebArea)
+	callOptionsMenu := nodewith.Name("Call options").Role(role.Menu).Ancestor(meetRootWebArea)
 	return func(ctx context.Context) error {
+		if err := uiLongWait.WaitUntilExists(moreOptionsFinder.First())(ctx); err != nil {
+			return errors.Wrap(err, "failed to wait for more options button")
+		}
 		moreOptionsButtons, err := ui.NodesInfo(ctx, moreOptionsFinder)
-		if err != nil || len(moreOptionsButtons) < 1 {
-			return errors.Wrap(err, "failed to find more options button")
+		if err != nil {
+			return errors.Wrap(err, "failed to get more options buttons info")
+		}
+		if len(moreOptionsButtons) < 1 {
+			return errors.New("failed to find more options button")
 		}
 		// Sometimes, the UI has two identical "More Options" buttons, which requires
 		// selecting the last one to be the correct button.
-		return ui.WithTimeout(time.Minute).DoDefaultUntil(moreOptionsFinder.Nth(len(moreOptionsButtons)-1),
+		return uiLongWait.DoDefaultUntil(moreOptionsFinder.Nth(len(moreOptionsButtons)-1),
 			ui.WaitUntilExists(callOptionsMenu),
 		)(ctx)
 	}
@@ -238,7 +245,7 @@ func toggleEffect(ui *uiauto.Context, effect *nodewith.Finder) uiauto.Action {
 				if nodeInfo.Description == "No effects applied" {
 					return nil
 				}
-				removeAllItem := nodewith.Name("Remove all").Role(role.MenuItem)
+				removeAllItem := nodewith.Name("Remove all").Role(role.MenuItem).Ancestor(meetRootWebArea)
 				return uiauto.Combine("turn off visual effects",
 					ui.LeftClick(popUpButton),
 					ui.LeftClick(removeAllItem))(ctx)
@@ -252,7 +259,6 @@ func toggleEffect(ui *uiauto.Context, effect *nodewith.Finder) uiauto.Action {
 // WaitForParticipantInfoLoaded waits for the participant info to be loaded.
 func WaitForParticipantInfoLoaded(ui *uiauto.Context) uiauto.Action {
 	gotItButton := nodewith.NameContaining("Got it").Role(role.Button)
-	meetRootWebArea := nodewith.NameContaining("Meet").Role(role.RootWebArea)
 	peopleButton := nodewith.Name("People").Role(role.Button).Ancestor(meetRootWebArea)
 	participantRegex := regexp.MustCompile(`People\s*-\s*(\d+)\s*joined`)
 	participantButton := nodewith.NameRegex(participantRegex).Role(role.Button).Ancestor(meetRootWebArea)
