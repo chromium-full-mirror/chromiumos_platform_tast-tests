@@ -89,7 +89,8 @@ func VerifyCrostiniIPConnectivity(ctx context.Context, cmd func(context.Context,
 func verifyIPConnectivityUsingCurl(ctx context.Context, cmd func(context.Context, string, ...string) *testexec.Cmd, ipType, addr string) error {
 	testing.ContextLogf(ctx, "Verify IP%s connectivity using curl to: %s", ipType, addr)
 	if err := testing.Poll(ctx, func(ctx context.Context) error {
-		if out, err := cmd(ctx, "curl", "-v", ipType, addr).CombinedOutput(); err != nil {
+		// Bound each attempt so testing.Poll can retry instead of hanging for curlTimeout.
+		if out, err := cmd(ctx, "curl", "-v", "--connect-timeout", "5", "--max-time", "10", ipType, addr).CombinedOutput(); err != nil {
 			testing.ContextLog(ctx, "Failed to run curl : ", err)
 			logOutputToFile(ctx, string(out), "curl"+ipType+".txt")
 			return errors.Wrapf(err, "failed to run curl -v %s %s", ipType, addr)
