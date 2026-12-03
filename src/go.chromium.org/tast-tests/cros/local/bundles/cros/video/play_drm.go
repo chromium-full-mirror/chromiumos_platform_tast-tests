@@ -37,7 +37,7 @@ func init() {
 				fileName:  "tulip_480p_h264_cencv1_ctr.mpd",
 				videoType: play.L1DRMVideo,
 			},
-			ExtraAttr:         []string{"group:graphics", "graphics_video", "graphics_perbuild"},
+			ExtraAttr:         []string{"group:graphics", "graphics_video", "graphics_perbuild", "group:firmware", "firmware_cr50"},
 			ExtraData:         append(play.DRMDataFiles(), "tulip_480p_h264_cencv1_ctr.mp4", "tulip_audio_aac_cencv1_ctr.mp4", "tulip_480p_h264_cencv1_ctr.mpd"),
 			ExtraSoftwareDeps: []string{"protected_content", caps.HWDecodeCTRV1H264, "proprietary_codecs"},
 			Fixture:           "chromeVideoWithDistinctiveIdentifier",
