@@ -184,7 +184,7 @@ var pdStateCmdRegexp = map[TCPMVersion]string{
 	//      9 - PE State     -- PE_SNK_Ready
 	//     10 - PE Flags     -- 0201
 	//     11 - Extra fields -- SPR
-	TCPMv2: `Port\s+C(\d+)\s+(CC\d+),\s+(\S+)\s+-\s+Role:\s+(\w+)-(\w+)(-VC)?\s+TC State:\s+([\w\.]+)?,\s+Flags:\s+0x(\w+)\s+PE State:\s+(\w+)?,\s+Flags:\s+0x(\w+)\s+(.*)[\r\n]`,
+	TCPMv2: `Port\s+C(\d+)\s+(CC\d+),\s+(\S+)\s+-\s+Role:\s+(\w+)-(\w+)(-VC)?\s+TC State:\s+([\w\.]+)?,\s+Flags:\s+0x(\w+)\s+PE State:\s+(\w+)?,\s+Flags:\s+0x(\w+)[ \t]*([^\r\n]*)[\r\n]`,
 	// For PDC DUTs
 	//   Example: "C1 CC1, Enable - Role: SNK-DFP PDC State: Attached.SNK"
 	//   Match Index:
@@ -199,7 +199,7 @@ var pdStateCmdRegexp = map[TCPMVersion]string{
 	PDC: `C(\d+)\s+(CC\d+),\s+(\S+)\s+-\s+Role:\s+(\w+)-(\w+)(-VC)?\s+PDC State:\s+([\w\. ]+)?[\r\n]`,
 }
 
-const pdStateInvalidPortRegexp string = `Parameter (\d+) invalid`
+const pdStateInvalidPortRegexp string = `Parameter (\d+) invalid|Invalid port`
 
 // Helper type that stores raw regex output
 type pdStateTokens []string
@@ -300,6 +300,47 @@ func (pdState *PDState) IsPDReady() bool {
 	return pdState.IsSourceReady() || pdState.IsSinkReady()
 }
 
+// IsUnattached returns true if the port is in a disconnected or disabled state.
+func (pdState *PDState) IsUnattached() bool {
+	switch pdState.Version {
+	case TCPMv1:
+		switch pdState.PEStateName {
+		case "DISABLED", "SUSPENDED", "SNK_DISCONNECTED", "SRC_DISCONNECTED", "DRP_AUTO_TOGGLE":
+			return true
+		}
+		return false
+	case TCPMv2:
+		switch pdState.TCStateName {
+		case "Disabled", "ErrorRecovery", "Unattached.SNK", "Unattached.SRC", "DRPAutoToggle", "LowPowerMode", "CTUnattached.SNK":
+			return true
+		case "", "<nil>":
+			return pdState.PEStateName == "" || pdState.PEStateName == "<nil>"
+		}
+		return false
+	case PDC:
+		switch pdState.PDCState {
+		case "Unattached", "Suspended", "Disabled":
+			return true
+		}
+		return false
+	}
+	panic("Unknown TCPM ver")
+}
+
+// hasSettledPowerRole returns true when PowerRole reflects an established CC attachment.
+func (pdState *PDState) hasSettledPowerRole() bool {
+	if pdState.IsPDReady() {
+		return true
+	}
+	switch pdState.Version {
+	case TCPMv2:
+		return pdState.TCStateName == "Attached.SNK" || pdState.TCStateName == "Attached.SRC"
+	case PDC:
+		return pdState.PDCState == "TypeCSnkAttached" || pdState.PDCState == "TypeCSrcAttached"
+	}
+	return false
+}
+
 // GetStateName returns the reported PD state name for a PDC or TCPM DUT. Note: each
 // TCPMVersion has its own set of states. Use this only for logging or like-for-like
 // comparison --never against fixed constants. Use IsSourceReady(), IsSinkReady(),
@@ -385,18 +426,14 @@ func (s *Servo) getPDStateByTargetAndVersion(
 		panic("Unknown TCPM version")
 	}
 
-	var t pdStateTokens
+	var cmdOutput [][]string
+	var err error
 
 	if target == pdStateDUT {
-		cmdOutput, err := s.RunECCommandGetOutputNoConsoleLogs(ctx, cmd, []string{regex})
+		cmdOutput, err = s.RunECCommandGetOutputNoConsoleLogs(ctx, cmd, []string{regex})
 		if err != nil {
 			return nil, errors.Wrapf(err, "EC command %q failed", cmd)
 		}
-		invalidPort, _ := regexp.MatchString(pdStateInvalidPortRegexp, cmdOutput[0][0])
-		if invalidPort {
-			return nil, errors.Errorf("invalid PD port %d", port)
-		}
-		t = pdStateTokens(cmdOutput[0])
 	} else if target == pdStateServo {
 		if err := s.RunServoCommand(ctx, "chan save"); err != nil {
 			return nil, errors.Wrap(err, "servo console command failed")
@@ -406,17 +443,30 @@ func (s *Servo) getPDStateByTargetAndVersion(
 		}
 		defer s.RunServoCommand(ctx, "chan restore")
 		// Run command on the servo console
-		cmdOutput, err := s.RunServoCommandGetOutput(ctx, cmd, []string{regex})
+		cmdOutput, err = s.RunServoCommandGetOutput(ctx, cmd, []string{regex})
 		if err != nil {
 			return nil, errors.Wrapf(err, "Servo command %q failed", cmd)
 		}
-		invalidPort, _ := regexp.MatchString(pdStateInvalidPortRegexp, cmdOutput[0][0])
-		if invalidPort {
-			return nil, errors.Errorf("invalid PD port %d", port)
-		}
-		t = pdStateTokens(cmdOutput[0])
 	} else {
 		panic("Invalid target to send command to")
+	}
+
+	return parsePDStateOutput(ver, port, cmdOutput)
+}
+
+func parsePDStateOutput(ver TCPMVersion, port int, cmdOutput [][]string) (*PDState, error) {
+	if len(cmdOutput) == 0 || len(cmdOutput[0]) == 0 {
+		return nil, errors.Errorf("empty PD state output for port %d", port)
+	}
+	invalidPort, _ := regexp.MatchString(pdStateInvalidPortRegexp, cmdOutput[0][0])
+	if invalidPort {
+		return nil, errors.Errorf("invalid PD port %d", port)
+	}
+	t := pdStateTokens(cmdOutput[0])
+	for field, idx := range pdStateFieldIndex[ver] {
+		if idx >= len(t) {
+			return nil, errors.Errorf("PD state output for port %d missing field %q (got %d tokens)", port, field, len(t))
+		}
 	}
 
 	var err error

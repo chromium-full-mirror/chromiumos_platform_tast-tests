@@ -133,17 +133,21 @@ func (s *Servo) RequireDUTPDInfo(ctx context.Context) error {
 	}
 
 	numPorts := 0
-	enabledPorts := 0
-	pdPort := MaxPorts
+	var activePorts []*PDState
+	var attachedPorts []*PDState
 	for port := 0; port < MaxPorts; port++ {
 		if portInfo, err := s.getPDStateByTargetAndVersion(ctx, pdStateDUT, pdInfo.version, port); err == nil {
 			testing.ContextLogf(ctx, "DUT Port %d state: %#v", port, portInfo)
 
 			if portInfo.IsPDReady() {
-				pdPort = port
-				enabledPorts++
+				activePorts = append(activePorts, portInfo)
+				attachedPorts = append(attachedPorts, portInfo)
+			} else if !portInfo.IsUnattached() {
+				attachedPorts = append(attachedPorts, portInfo)
 			}
 			numPorts++
+		} else if ctx.Err() != nil {
+			return ctx.Err()
 		} else {
 			testing.ContextLogf(ctx, "DUT Port %d not detected", port)
 		}
@@ -154,12 +158,18 @@ func (s *Servo) RequireDUTPDInfo(ctx context.Context) error {
 	}
 	pdInfo.portCount = numPorts
 
-	if enabledPorts == 0 {
+	if len(activePorts) == 0 {
 		return errors.New("no active PD ports found")
-	} else if enabledPorts > 1 {
-		return errors.New("more than one active PD port found")
 	}
-	pdInfo.activePort = pdPort
+	if len(activePorts) == 1 && len(attachedPorts) == 1 {
+		pdInfo.activePort = activePorts[0].Port
+	} else {
+		port, err := s.findServoPDPort(ctx, pdInfo.version, attachedPorts)
+		if err != nil {
+			return errors.Wrapf(err, "more than one attached PD port found (%v)", pdStatePorts(attachedPorts))
+		}
+		pdInfo.activePort = port
+	}
 
 	versionString := pdInfo.getVersionString()
 	testing.ContextLogf(ctx, "DUT PD Port info: %s, testing port %d, port count %d",
@@ -168,6 +178,154 @@ func (s *Servo) RequireDUTPDInfo(ctx context.Context) error {
 	s.dutPDInfo = pdInfo
 
 	return nil
+}
+
+func pdStatePorts(states []*PDState) []int {
+	ports := make([]int, len(states))
+	for i, st := range states {
+		ports[i] = st.Port
+	}
+	return ports
+}
+
+// findServoPDPort identifies which attached DUT PD port is connected to Servo.
+// It first filters candidates by complementary power role to Servo, and falls
+// back to toggling Servo CC off/on when multiple candidates share that role.
+func (s *Servo) findServoPDPort(ctx context.Context, ver TCPMVersion, attachedPorts []*PDState) (_ int, retErr error) {
+	isTypeC, err := s.IsServoTypeC(ctx)
+	if err != nil {
+		return 0, errors.Wrap(err, "checking whether servo uses a USB-C connection")
+	}
+	if !isTypeC {
+		return 0, errors.New("servo is not connected via USB-C")
+	}
+
+	servoState, err := s.GetServoPDState(ctx)
+	if err != nil {
+		return 0, errors.Wrap(err, "getting servo PD state")
+	}
+	if !servoState.IsPDReady() {
+		return 0, errors.Errorf("servo PD port is not ready (%s)", servoState.PEStateName)
+	}
+
+	var expectedDUTRole powerRoleValue
+	switch servoState.PowerRole {
+	case PowerRoleSRC:
+		expectedDUTRole = PowerRoleSNK
+	case PowerRoleSNK:
+		expectedDUTRole = PowerRoleSRC
+	default:
+		return 0, errors.Errorf("unexpected servo PD power role %q", servoState.PowerRole)
+	}
+
+	var candidates []*PDState
+	for _, p := range attachedPorts {
+		if p.hasSettledPowerRole() && p.PowerRole != expectedDUTRole {
+			continue
+		}
+		candidates = append(candidates, p)
+	}
+	if len(candidates) == 0 {
+		return 0, errors.Errorf("no attached DUT port matches expected power role %s (servo is %s)",
+			expectedDUTRole, servoState.PowerRole)
+	}
+	if len(candidates) == 1 {
+		if !candidates[0].IsPDReady() {
+			return 0, errors.Errorf("candidate DUT port %d is not PD ready (%s)",
+				candidates[0].Port, candidates[0].GetStateName())
+		}
+		testing.ContextLogf(ctx, "Identified Servo PD port %d by complementary power role (%s) among attached ports %v",
+			candidates[0].Port, expectedDUTRole, pdStatePorts(attachedPorts))
+		return candidates[0].Port, nil
+	}
+
+	if err := s.RequirePDTester(ctx); err != nil {
+		return 0, errors.Wrap(err, "disambiguating multiple attached PD ports requires a PD tester")
+	}
+
+	var origADC string
+	if s.isDualV4 {
+		origADC, err = s.GetString(ctx, ActiveDUTController)
+		if err != nil {
+			return 0, errors.Wrap(err, "getting active_dut_controller before switching to debug header")
+		}
+	}
+	if err := s.RequireDebugHeader(ctx); err != nil {
+		return 0, errors.Wrap(err, "disambiguating multiple attached PD ports requires a debug header")
+	}
+
+	detectedPort := -1
+	defer func() {
+		restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), pdRecoveryPollTimeout)
+		defer cancel()
+		if err := s.ServoCcOn(restoreCtx); err != nil {
+			retErr = errors.Join(retErr, errors.Wrap(err, "turning on servo CC"))
+			return
+		}
+		if err := testing.Poll(restoreCtx, func(ctx context.Context) error {
+			st, err := s.GetServoPDState(ctx)
+			if err != nil {
+				return err
+			}
+			if !st.IsPDReady() {
+				return errors.Errorf("servo PD state is %s", st.PEStateName)
+			}
+			if detectedPort >= 0 {
+				dutState, err := s.getPDStateByTargetAndVersion(ctx, pdStateDUT, ver, detectedPort)
+				if err != nil {
+					return err
+				}
+				if !dutState.IsPDReady() {
+					return errors.Errorf("DUT port %d PD state is %s", detectedPort, dutState.GetStateName())
+				}
+			}
+			return nil
+		}, &testing.PollOptions{Timeout: pdRecoveryPollTimeout, Interval: pdStatePollInterval}); err != nil {
+			retErr = errors.Join(retErr, errors.Wrap(err, "waiting for PD link to recover after ServoCcOff"))
+			return
+		}
+		if origADC != "" && origADC != "neither" && origADC != string(s.dutDebugController) {
+			adcCtx, adcCancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+			defer adcCancel()
+			if err := s.SetActiveDUTController(adcCtx, DUTController(origADC)); err != nil {
+				retErr = errors.Join(retErr, errors.Wrapf(err, "restoring active_dut_controller to %q", origADC))
+			}
+		}
+	}()
+
+	candidatePorts := pdStatePorts(candidates)
+	testing.ContextLogf(ctx, "Multiple candidate PD ports %v; toggling Servo CC off to identify Servo port", candidatePorts)
+	if err := s.ServoCcOff(ctx); err != nil {
+		return 0, errors.Wrap(err, "turning off servo CC")
+	}
+
+	polledPort := -1
+	if err := testing.Poll(ctx, func(ctx context.Context) error {
+		var dropped []int
+		for _, p := range candidatePorts {
+			portInfo, err := s.getPDStateByTargetAndVersion(ctx, pdStateDUT, ver, p)
+			if err != nil {
+				return errors.Wrapf(err, "reading DUT port %d state while Servo CC is off", p)
+			}
+			if portInfo.IsUnattached() {
+				dropped = append(dropped, p)
+			}
+		}
+		if len(dropped) == 0 {
+			return errors.Errorf("no port among %v disconnected after ServoCcOff", candidatePorts)
+		}
+		if len(dropped) > 1 {
+			return errors.Errorf("multiple ports %v disconnected after ServoCcOff", dropped)
+		}
+		polledPort = dropped[0]
+		return nil
+	}, &testing.PollOptions{Timeout: pdDisconnectPollTimeout, Interval: pdStatePollInterval}); err != nil {
+		return 0, err
+	}
+	detectedPort = polledPort
+
+	testing.ContextLogf(ctx, "Identified Servo PD port %d among candidate ports %v", detectedPort, candidatePorts)
+	return detectedPort, nil
 }
 
 // DUTPDPort returns the active PD port on the DUT.
@@ -181,8 +339,10 @@ func (s *Servo) DUTPDPortCount() int {
 }
 
 const (
-	pdStatePollTimeout  time.Duration = 20 * time.Second
-	pdStatePollInterval time.Duration = 500 * time.Millisecond
+	pdStatePollTimeout      time.Duration = 20 * time.Second
+	pdStatePollInterval     time.Duration = 500 * time.Millisecond
+	pdDisconnectPollTimeout time.Duration = 15 * time.Second
+	pdRecoveryPollTimeout   time.Duration = 15 * time.Second
 )
 
 // SendRequestSourceVoltage sends a voltage request to the source that's initiated by the DUT.
