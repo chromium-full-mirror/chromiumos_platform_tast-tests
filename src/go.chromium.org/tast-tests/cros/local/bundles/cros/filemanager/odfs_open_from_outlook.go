@@ -90,6 +90,7 @@ func init() {
 var (
 	errAttachmentReopenNeeded = errors.New("M365 sign-in landed on OneDrive home; reopen attachment")
 	oneDriveHomeRegex         = regexp.MustCompile(`(?i)^(.*- )?OneDrive($| - .*)`)
+	accessDeniedWindowRegex   = regexp.MustCompile(`(?i)(You need access|Access denied)`)
 )
 
 // closeAllM365Windows closes all open Microsoft 365 PWA windows via the Ash
@@ -158,6 +159,7 @@ func completeM365SignIn(ui *uiauto.Context, tconn *chrome.TestConn, ms365App *ms
 	headerToolbar := nodewith.Role(role.Toolbar).Name("Header").Ancestor(editorWindow).First()
 	wacPageImg := nodewith.Role(role.Image).HasClass("WACPageImg").Ancestor(editorWindow).First()
 	oneDriveRoot := nodewith.Role(role.RootWebArea).NameRegex(oneDriveHomeRegex).First()
+	accessDeniedRoot := nodewith.Role(role.RootWebArea).NameRegex(accessDeniedWindowRegex).First()
 
 	msSignInWindow := nodewith.Role(role.RootWebArea).NameRegex(regexp.MustCompile("(?i)(Sign in.*)|(Pick an account)")).First()
 	accountTile := nodewith.Ancestor(msSignInWindow).Role(role.Button).NameContaining(ms365App.UserName).First()
@@ -188,7 +190,11 @@ func completeM365SignIn(ui *uiauto.Context, tconn *chrome.TestConn, ms365App *ms
 	msAcceptPermissionButton := nodewith.Ancestor(msAcceptPermissionWindow).Role(role.Button).NameRegex(regexp.MustCompile("^(Accept|Yes)$")).First()
 
 	finders := []*nodewith.Finder{
-		signInButton,
+		editorContainer,
+		documentContents,
+		ribbon,
+		headerToolbar,
+		wacPageImg,
 		accountTile,
 		useAnotherAccountButton,
 		visibleUsernameInput,
@@ -201,12 +207,9 @@ func completeM365SignIn(ui *uiauto.Context, tconn *chrome.TestConn, ms365App *ms
 		msStaySignedInYesButton,
 		msStaySignedInYesText,
 		msAcceptPermissionButton,
-		editorContainer,
-		documentContents,
-		ribbon,
-		headerToolbar,
-		wacPageImg,
+		signInButton,
 		oneDriveRoot,
+		accessDeniedRoot,
 	}
 
 	return func(ctx context.Context) error {
@@ -225,17 +228,14 @@ func completeM365SignIn(ui *uiauto.Context, tconn *chrome.TestConn, ms365App *ms
 
 			switch found {
 			case editorContainer, documentContents, ribbon, headerToolbar, wacPageImg:
-				if ui.Exists(signInButton)(ctx) != nil {
-					return nil
-				}
-				found = signInButton
-			case oneDriveRoot:
-				testing.ContextLog(ctx, "M365 sign-in landed on OneDrive home; closing window to reopen attachment")
+				return nil
+			case oneDriveRoot, accessDeniedRoot:
+				testing.ContextLog(ctx, "M365 sign-in landed on OneDrive home or SharePoint access denied; closing window to reopen file")
 				if err := closeAllM365Windows(ctx, tconn); err != nil {
-					return errors.Wrap(err, "failed to close OneDrive home window after sign-in")
+					return errors.Wrap(err, "failed to close M365 window after sign-in")
 				}
-				if err := ui.WaitUntilGone(oneDriveRoot)(ctx); err != nil {
-					return errors.Wrap(err, "failed waiting for OneDrive home root web area to close")
+				if err := ui.WaitUntilGone(found)(ctx); err != nil {
+					return errors.Wrap(err, "failed waiting for M365 window to close")
 				}
 				return errAttachmentReopenNeeded
 			}
@@ -337,6 +337,10 @@ func signinInsideM365(ui *uiauto.Context, tconn *chrome.TestConn, ms365App *ms36
 	signInButton := nodewith.Role(role.Button).Name("Sign in").Ancestor(m365StemWindow).First()
 	signInLink := nodewith.Role(role.Link).Name("Sign in").Ancestor(m365StemWindow).First()
 
+	accessDeniedWindow := nodewith.Role(role.Window).HasClass("BrowserRootView").NameRegex(accessDeniedWindowRegex).First()
+	accessDeniedPWAToolbar := nodewith.Role(role.Pane).HasClass("WebAppFrameToolbarView").Ancestor(accessDeniedWindow)
+	accessDeniedSignInLink := nodewith.Role(role.Link).Name("Sign in").Ancestor(accessDeniedWindow).First()
+
 	editorWindow := nodewith.Role(role.Window).HasClass("BrowserRootView").NameContaining(fileName).First()
 	editorContainer := nodewith.Attribute("htmlId", "EditorContainer").Ancestor(editorWindow).First()
 	documentContents := nodewith.Role(role.GenericContainer).Name("Document Contents").Ancestor(editorWindow).First()
@@ -348,15 +352,16 @@ func signinInsideM365(ui *uiauto.Context, tconn *chrome.TestConn, ms365App *ms36
 	oneDriveRoot := nodewith.Role(role.RootWebArea).NameRegex(oneDriveHomeRegex).First()
 
 	finders := []*nodewith.Finder{
-		signInButton,
-		signInLink,
-		msSignInWindow,
-		oneDriveRoot,
 		editorContainer,
 		documentContents,
 		ribbon,
 		headerToolbar,
 		wacPageImg,
+		signInButton,
+		signInLink,
+		accessDeniedSignInLink,
+		msSignInWindow,
+		oneDriveRoot,
 	}
 
 	return func(ctx context.Context) error {
@@ -374,6 +379,13 @@ func signinInsideM365(ui *uiauto.Context, tconn *chrome.TestConn, ms365App *ms36
 			}
 			if err := ui.LeftClickUntil(found, ui.Gone(found))(ctx); err != nil {
 				return errors.Wrap(err, "failed to click Sign in in M365 window")
+			}
+		case accessDeniedSignInLink:
+			if err := ui.WaitUntilExists(accessDeniedPWAToolbar)(ctx); err != nil {
+				return errors.Wrap(err, "failed to find M365 PWA toolbar on access denied page before signing in")
+			}
+			if err := ui.LeftClickUntil(found, ui.Gone(found))(ctx); err != nil {
+				return errors.Wrap(err, "failed to click Sign in on access denied page in M365 window")
 			}
 		}
 
@@ -412,6 +424,21 @@ func closeAllOtherTabs(ctx context.Context, tconn *chrome.TestConn) error {
 	return browser.CloseTabsByID(ctx, tconn, tabsToClose)
 }
 
+// dismissOutlookPermissionPrompt dismisses the Chrome protocol-handler
+// permission bubble ("outlook.cloud.microsoft wants to: Open email links...")
+// if present so it does not steal focus from the Outlook Reading Pane.
+func dismissOutlookPermissionPrompt(ctx context.Context, ui *uiauto.Context) {
+	permissionBubble := nodewith.Role(role.Window).HasClass("PermissionPromptBubbleBaseView").First()
+	if ui.Exists(permissionBubble)(ctx) != nil {
+		return
+	}
+	blockButton := nodewith.Role(role.Button).Name("Block").Ancestor(permissionBubble).First()
+	closeButton := nodewith.Role(role.Button).Name("Close").Ancestor(permissionBubble).First()
+	if btn, err := ui.WithTimeout(2*time.Second).FindAnyExists(ctx, blockButton, closeButton); err == nil {
+		_ = ui.WithTimeout(5*time.Second).DoDefaultUntil(btn, ui.Gone(permissionBubble))(ctx)
+	}
+}
+
 // openEmailInOutlook ensures the Outlook window/tab is open and clicks
 // emailOption in the message list until emailBodyText renders in the Reading
 // Pane.
@@ -447,6 +474,7 @@ func openEmailInOutlook(cr *chrome.Chrome, tconn *chrome.TestConn, ui *uiauto.Co
 				return errors.Wrap(err, "failed waiting for Outlook context")
 			}
 		}
+		dismissOutlookPermissionPrompt(ctx, ui)
 		if ui.WithTimeout(2*time.Second).Exists(emailBodyText)(ctx) == nil {
 			return nil
 		}
@@ -454,7 +482,10 @@ func openEmailInOutlook(cr *chrome.Chrome, tconn *chrome.TestConn, ui *uiauto.Co
 			return errors.Wrap(err, "failed to find email in Outlook message list")
 		}
 		return ui.WithInterval(3*time.Second).RetryUntil(
-			ui.DoDefault(emailOption),
+			func(ctx context.Context) error {
+				dismissOutlookPermissionPrompt(ctx, ui)
+				return ui.DoDefault(emailOption)(ctx)
+			},
 			ui.WithTimeout(2*time.Second).WaitUntilExists(emailBodyText),
 		)(ctx)
 	}
@@ -581,6 +612,8 @@ func OdfsOpenFromOutlook(ctx context.Context, s *testing.State) {
 		emailLink := nodewith.Role(role.Link).Name(fileName).Ancestor(readingPane)
 		m365FileWindow := nodewith.Role(role.Window).HasClass("BrowserRootView").NameContaining(fileStem).First()
 		m365FilePWAToolbar := nodewith.Role(role.Pane).HasClass("WebAppFrameToolbarView").Ancestor(m365FileWindow)
+		accessDeniedWindow := nodewith.Role(role.Window).HasClass("BrowserRootView").NameRegex(accessDeniedWindowRegex).First()
+		accessDeniedPWAToolbar := nodewith.Role(role.Pane).HasClass("WebAppFrameToolbarView").Ancestor(accessDeniedWindow)
 
 		interval := 3 * time.Second
 		if err := action.Retry(5, func(ctx context.Context) error {
@@ -597,7 +630,7 @@ func OdfsOpenFromOutlook(ctx context.Context, s *testing.State) {
 				return errors.Wrap(err, "failed to click the link in the mail")
 			}
 
-			found, err := ui.WithTimeout(30*time.Second).FindAnyExists(ctx, m365FilePWAToolbar, safelinkError)
+			found, err := ui.WithTimeout(30*time.Second).FindAnyExists(ctx, m365FilePWAToolbar, accessDeniedPWAToolbar, safelinkError)
 			if err != nil || found == safelinkError {
 				if err == nil {
 					err = errors.New("Outlook Safe Links returned an error interstitial")
@@ -658,10 +691,26 @@ func OdfsOpenFromOutlook(ctx context.Context, s *testing.State) {
 		attachment := nodewith.Role(role.ListBoxOption).NameContaining(fileName).Ancestor(attachmentBox)
 		openInApplicationButton := nodewith.Role(role.StaticText).NameRegex(regexp.MustCompile("^Open in (Word|Excel|PowerPoint)$"))
 
+		clickAttachment := func(ctx context.Context) error {
+			dismissOutlookPermissionPrompt(ctx, ui)
+			if ui.Exists(attachment)(ctx) != nil {
+				if err := openEmailInOutlook(cr, tconn, ui, param.outlookAsPWA, outlookContext, attachmentEmail, attachmentEmailText)(ctx); err != nil {
+					return err
+				}
+				if ui.WithTimeout(2*time.Second).Exists(attachmentExpandButton)(ctx) == nil {
+					_ = ui.WithTimeout(5*time.Second).DoDefaultUntil(attachmentExpandButton, ui.Gone(attachmentExpandButton))(ctx)
+				}
+				if err := ui.WaitUntilExists(attachment)(ctx); err != nil {
+					return err
+				}
+			}
+			return ui.DoDefault(attachment)(ctx)
+		}
+
 		if err = uiauto.Combine("Open the attachment in the mail",
 			ui.WaitUntilExists(attachment),
 			ui.WithInterval(2*time.Second).RetryUntil(
-				ui.DoDefault(attachment),
+				clickAttachment,
 				ui.WithTimeout(2*time.Second).WaitUntilExists(openInApplicationButton),
 			),
 			ui.DoDefault(openInApplicationButton),
@@ -670,18 +719,11 @@ func OdfsOpenFromOutlook(ctx context.Context, s *testing.State) {
 		}
 
 		signInErr := signinInsideM365(ui, tconn, ms365App, fileName)(ctx)
-		if errors.Is(signInErr, errAttachmentReopenNeeded) {
+		for reopen := 0; reopen < 3 && errors.Is(signInErr, errAttachmentReopenNeeded); reopen++ {
 			if ui.WithTimeout(3*time.Second).Exists(openInApplicationButton)(ctx) != nil {
-				_ = openEmailInOutlook(cr, tconn, ui, param.outlookAsPWA, outlookContext, attachmentEmail, attachmentEmailText)(ctx)
-				if ui.WithTimeout(2*time.Second).Exists(attachmentExpandButton)(ctx) == nil {
-					_ = ui.WithTimeout(5*time.Second).DoDefaultUntil(attachmentExpandButton, ui.Gone(attachmentExpandButton))(ctx)
-				}
-				_ = uiauto.Combine("Re-open attachment preview dialog",
-					ui.WaitUntilExists(attachment),
-					ui.WithInterval(2*time.Second).RetryUntil(
-						ui.DoDefault(attachment),
-						ui.WithTimeout(2*time.Second).WaitUntilExists(openInApplicationButton),
-					),
+				_ = ui.WithInterval(2*time.Second).RetryUntil(
+					clickAttachment,
+					ui.WithTimeout(2*time.Second).WaitUntilExists(openInApplicationButton),
 				)(ctx)
 			}
 			if err := uiauto.Combine("Re-open the attachment after M365 sign-in",
