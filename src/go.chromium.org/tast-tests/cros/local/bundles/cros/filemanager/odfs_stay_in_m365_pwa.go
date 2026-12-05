@@ -134,6 +134,65 @@ func closeMicrosoftOneDriveWindow(tconn *chrome.TestConn) uiauto.Action {
 	}
 }
 
+// maybeSignInToCopilot handles the unauthenticated "Copilot | AI chat for work"
+// landing page at copilot.cloud.microsoft (redirfrom=mcmToCcm) by clicking its
+// "Sign in" button and completing any Microsoft account chooser / SSO prompt.
+func maybeSignInToCopilot(ui *uiauto.Context, m365Context *nodewith.Finder, ms365App *ms365.Ms365, timeout time.Duration) uiauto.Action {
+	heroSignInButton := nodewith.Ancestor(m365Context).Role(role.Button).HasClass("ccm-hero-cta-primary-button").NameRegex(regexp.MustCompile("(?i)^Sign in$")).First()
+	signInButton := nodewith.Ancestor(m365Context).Role(role.Button).NameRegex(regexp.MustCompile("(?i)^Sign in$")).First()
+	appsButton := nodewith.Ancestor(m365Context).Role(role.Button).NameRegex(regexp.MustCompile("(?i)^Apps( and more)?$")).First()
+	appsToggleButton := nodewith.Ancestor(m365Context).Role(role.ToggleButton).NameRegex(regexp.MustCompile("(?i)^Apps( and more)?$")).First()
+	expandSidebarButton := nodewith.Ancestor(m365Context).Role(role.Button).NameRegex(regexp.MustCompile("(?i)^(Open|Expand) (sidebar|navigation).*")).First()
+	adConsentDialog := nodewith.Ancestor(m365Context).Role(role.AlertDialog).NameContaining("Personalize your ads experience").First()
+	authRequiredDialog := nodewith.Ancestor(m365Context).Role(role.AlertDialog).NameContaining("Authentication required").First()
+	msSignInRoot := nodewith.Role(role.RootWebArea).NameRegex(regexp.MustCompile("(?i)(Sign in.*)|(Pick an account)")).First()
+	accountTile := nodewith.Ancestor(msSignInRoot).Role(role.Button).NameContaining(ms365App.UserName).First()
+	useAnotherAccountButton := nodewith.Ancestor(msSignInRoot).Role(role.Button).Name("Use another account").First()
+	usernameInput := nodewith.Ancestor(msSignInRoot).Role(role.TextField).NameRegex(regexp.MustCompile("(?i).*(email|someone@example.com).*")).Visible()
+
+	return func(ctx context.Context) error {
+		found, err := ui.WithTimeout(timeout).FindAnyExists(ctx,
+			appsButton, appsToggleButton, expandSidebarButton,
+			adConsentDialog, authRequiredDialog, heroSignInButton, signInButton,
+		)
+		if err != nil || (found != heroSignInButton && found != signInButton) {
+			return nil
+		}
+
+		testing.ContextLog(ctx, "Unauthenticated Copilot landing page detected; clicking 'Sign in'")
+		if err := ui.WithInterval(2*time.Second).LeftClickUntil(found, ui.Gone(found))(ctx); err != nil {
+			return errors.Wrap(err, "failed to click 'Sign in' on Copilot landing page")
+		}
+
+		// Match concrete interactive sign-in controls rather than the bare
+		// login.microsoftonline.com RootWebArea so silent SSO redirects do not
+		// falsely enter the interactive username/password flow.
+		afterClick, err := ui.WithTimeout(20*time.Second).FindAnyExists(ctx,
+			appsButton, appsToggleButton, expandSidebarButton,
+			adConsentDialog, authRequiredDialog,
+			accountTile, useAnotherAccountButton, usernameInput,
+		)
+		if err != nil {
+			return errors.Wrap(err, "failed waiting for Copilot app or Microsoft sign-in after clicking 'Sign in'")
+		}
+		if afterClick == accountTile || (afterClick == useAnotherAccountButton && ui.Exists(accountTile)(ctx) == nil) {
+			testing.ContextLogf(ctx, "Selecting Microsoft account tile %s after Copilot 'Sign in'", ms365App.UserName)
+			if err := ui.LeftClickUntil(accountTile, ui.Gone(accountTile))(ctx); err != nil {
+				return errors.Wrap(err, "failed to click Microsoft account tile after Copilot 'Sign in'")
+			}
+		} else if afterClick == useAnotherAccountButton || afterClick == usernameInput {
+			testing.ContextLog(ctx, "Completing Microsoft sign-in flow after Copilot 'Sign in'")
+			if err := ms365App.InputUserName(ms365App.UserName)(ctx); err != nil {
+				return errors.Wrap(err, "failed to input username after Copilot 'Sign in'")
+			}
+			if err := ms365App.InputPassword(ms365App.Password)(ctx); err != nil {
+				return errors.Wrap(err, "failed to input password after Copilot 'Sign in'")
+			}
+		}
+		return nil
+	}
+}
+
 // maybeDismissCopilotPrompts dismisses optional modal dialogs (such as the
 // consumer "Personalize your ads experience" or "Authentication required"
 // prompts) that hide the background Copilot UI with aria-hidden="true".
@@ -537,9 +596,9 @@ func OdfsStayInM365Pwa(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to launch Microsoft 365: ", err)
 	}
 
-	m365Window := nodewith.Role(role.Window).HasClass("BrowserRootView").NameRegex(regexp.MustCompile(`(?i)(Microsoft Copilot|Microsoft 365|microsoft365\.com)`)).First()
+	m365Window := nodewith.Role(role.Window).HasClass("BrowserRootView").NameRegex(regexp.MustCompile(`(?i)(Copilot|Microsoft 365|microsoft365\.com)`)).First()
 	m365PWAToolbar := nodewith.Role(role.Pane).HasClass("WebAppFrameToolbarView").Ancestor(m365Window)
-	m365Context := nodewith.Role(role.RootWebArea).NameRegex(regexp.MustCompile(`(?i).*(Microsoft Copilot|Microsoft 365).*`)).First()
+	m365Context := nodewith.Role(role.RootWebArea).NameRegex(regexp.MustCompile(`(?i).*(Copilot|Microsoft 365).*`)).First()
 
 	powerPointWindow := nodewith.Role(role.Window).HasClass("BrowserRootView").NameContaining("PowerPoint").First()
 	powerPointPWAToolbar := nodewith.Role(role.Pane).HasClass("WebAppFrameToolbarView").Ancestor(powerPointWindow)
@@ -550,6 +609,7 @@ func OdfsStayInM365Pwa(ctx context.Context, s *testing.State) {
 	if err := uiauto.Combine("Create a new PowerPoint presentation in M365",
 		ui.WaitUntilExists(m365PWAToolbar),
 		ui.WaitUntilExists(m365Context),
+		maybeSignInToCopilot(ui, m365Context, ms365App, 10*time.Second),
 		maybeDismissCopilotPrompts(ui, m365Context, 5*time.Second),
 		openAppFromCopilotLauncher(ui, m365Context, "PowerPoint", powerPointWindow),
 		ui.WaitUntilExists(powerPointPWAToolbar),
@@ -621,6 +681,7 @@ func OdfsStayInM365Pwa(ctx context.Context, s *testing.State) {
 	if err := uiauto.Combine("Open my files in OneDrive",
 		ui.WaitUntilExists(m365PWAToolbar),
 		ui.WaitUntilExists(m365Context),
+		maybeSignInToCopilot(ui, m365Context, ms365App, 10*time.Second),
 		maybeDismissCopilotPrompts(ui, m365Context, 5*time.Second),
 		// Open OneDrive twice when it opens in a separate M365 PWA window, as the
 		// newly created presentation may not appear on the very first load.
