@@ -821,3 +821,57 @@ func TestRunBypasserUntilDUTConnectedClearsSimulatedKeys(t *gotesting.T) {
 		})
 	}
 }
+
+func TestECConsoleResetFlagsPattern(t *gotesting.T) {
+	re := regexp.MustCompile(ecConsoleResetFlagsPattern)
+	for _, tc := range []struct {
+		name   string
+		output string
+		// want is the expected reset flags submatch, or "" if the output must
+		// not match.
+		want string
+	}{
+		{
+			name:   "legacy_ec",
+			output: "sysinfo\r\nReset flags: 0x00000540 (hibernate wake-pin sysjump)\r\nCopy:   RW\r\n> ",
+			want:   "0x00000540",
+		},
+		{
+			name:   "flag_names_suppressed",
+			output: "sysinfo\r\nReset flags: 0x00000548 ()\r\nCopy:   RW\r\nJumped: yes\r\n",
+			want:   "0x00000548",
+		},
+		{
+			name:   "zephyr_ec",
+			output: "Reset flags: 0x00100448 (power-on hibernate sysjump efs)\r\nFlags: unlocked\r\n",
+			want:   "0x00100448",
+		},
+		{
+			name:   "unpadded_value",
+			output: "Reset flags: 0x548\r\nCopy:   RW\r\n",
+			want:   "0x548",
+		},
+		{
+			// servod matches the UART stream as it arrives, so a partially
+			// received value must not match.
+			name:   "partial_value",
+			output: "sysinfo\r\nReset flags: 0x000005",
+		},
+	} {
+		t.Run(tc.name, func(t *gotesting.T) {
+			m := re.FindStringSubmatch(tc.output)
+			if tc.want == "" {
+				if m != nil {
+					t.Errorf("%q unexpectedly matched %q: %q", ecConsoleResetFlagsPattern, tc.output, m)
+				}
+				return
+			}
+			if m == nil {
+				t.Fatalf("%q did not match %q", ecConsoleResetFlagsPattern, tc.output)
+			}
+			if m[1] != tc.want {
+				t.Errorf("got reset flags %q, want %q", m[1], tc.want)
+			}
+		})
+	}
+}

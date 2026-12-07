@@ -3132,17 +3132,50 @@ func (h *Helper) GSCResetAfterWPEnable(ctx context.Context, dutFeatures *protoco
 	return nil
 }
 
-// VerifyECHibernateWakeResetFlags queries EC reset flags and chip info via
-// ectool and verifies that the reset flags indicate a clean wake from hibernate
-// without hardware or software watchdog resets, soft/hard reset fallbacks, or
-// stale initial-pwr assertions on non-ITE ECs (b/573710883).
+// ecConsoleResetFlagsPattern matches the reset flags printed by the EC console
+// "sysinfo" command, e.g. "Reset flags: 0x00000540 (hibernate wake-pin sysjump)".
+// The trailing whitespace is required because servod returns the first match in
+// the UART stream as it arrives, so without a terminator the pattern could match
+// a partially received value such as "0x000005".
+const ecConsoleResetFlagsPattern = `Reset flags:\s+(0x[0-9a-fA-F]+)\s`
+
+// ECResetFlags returns the EC reset flags using 'ectool sysinfo reset_flags',
+// falling back to the EC console "sysinfo" command through servo if ectool
+// fails (e.g. on pre-2020 EC branches that predate EC_CMD_SYSINFO, such as
+// firmware-octopus-11297.B).
+func (h *Helper) ECResetFlags(ctx context.Context) (uint32, error) {
+	flags, err := NewECTool(h.DUT, ECToolNameMain).ResetFlags(ctx)
+	if err == nil {
+		return flags, nil
+	}
+	testing.ContextLog(ctx, "Failed to read EC reset flags via ectool, falling back to EC console sysinfo: ", err)
+	if err := h.RequireServo(ctx); err != nil {
+		return 0, errors.Wrap(err, "failed to connect to servo to read EC console sysinfo")
+	}
+	out, err := h.Servo.RunECCommandGetOutputNoConsoleLogsAllowRetries(ctx, "sysinfo", []string{ecConsoleResetFlagsPattern})
+	if err != nil {
+		return 0, errors.Wrap(err, "failed to read reset flags from EC console sysinfo")
+	}
+	if len(out) == 0 || len(out[0]) < 2 {
+		return 0, errors.Errorf("unexpected EC console sysinfo output: %q", out)
+	}
+	parsed, err := strconv.ParseUint(out[0][1], 0, 32)
+	if err != nil {
+		return 0, errors.Wrapf(err, "failed to parse EC console reset flags: %q", out[0][1])
+	}
+	return uint32(parsed), nil
+}
+
+// VerifyECHibernateWakeResetFlags queries EC reset flags and chip info and
+// verifies that the reset flags indicate a clean wake from hibernate without
+// hardware or software watchdog resets, soft/hard reset fallbacks, or stale
+// initial-pwr assertions on non-ITE ECs (b/573710883).
 func (h *Helper) VerifyECHibernateWakeResetFlags(ctx context.Context) error {
-	ecTool := NewECTool(h.DUT, ECToolNameMain)
-	flags, err := ecTool.ResetFlags(ctx)
+	flags, err := h.ECResetFlags(ctx)
 	if err != nil {
 		return errors.Wrap(err, "failed to read EC reset flags")
 	}
-	chipInfo, err := ecTool.ChipInfo(ctx)
+	chipInfo, err := NewECTool(h.DUT, ECToolNameMain).ChipInfo(ctx)
 	if err != nil {
 		return errors.Wrap(err, "failed to read EC chip info")
 	}
