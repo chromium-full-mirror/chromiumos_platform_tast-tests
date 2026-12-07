@@ -169,6 +169,9 @@ func RelevantSpeechMonitor(ctx context.Context, c *chrome.Chrome, tconn *chrome.
 
 	extID := engineData.ExtID
 	bgURL := chrome.ExtensionBackgroundPageURL(extID)
+	if extID == ESpeakExtensionID {
+		bgURL = chrome.ExtensionServiceWorkerURL(extID, "espeak_tts_engine.js")
+	}
 	targets, err := c.FindTargets(ctx, chrome.MatchTargetURL(bgURL))
 	if err != nil {
 		return nil, err
@@ -196,8 +199,16 @@ func RelevantSpeechMonitor(ctx context.Context, c *chrome.Chrome, tconn *chrome.
 				return nil, errors.Wrap(err, "failed to create a connection to candidate TTS background page")
 			}
 
-			if err := extConn.WaitForExpr(ctx, `document.readyState === "complete"`); err != nil {
-				return nil, errors.Wrap(err, "timed out waiting for the TTS engine background page to load")
+			if extID == ESpeakExtensionID {
+				readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				if err := extConn.WaitForExpr(readyCtx, `typeof chrome !== 'undefined' && Boolean(chrome.ttsEngine && chrome.ttsEngine.onSpeakWithAudioStream)`); err != nil {
+					return nil, errors.Wrap(err, "timed out waiting for the eSpeak TTS service worker to initialize")
+				}
+			} else {
+				if err := extConn.WaitForExpr(ctx, `document.readyState === "complete"`); err != nil {
+					return nil, errors.Wrap(err, "timed out waiting for the TTS engine background page to load")
+				}
 			}
 
 			// Create SpeechMonitor.
@@ -507,9 +518,9 @@ func startAccumulatingUtterances(ctx context.Context, conn *chrome.Conn, engineD
 	}
 	if engineData.UseOnSpeakWithAudioStream {
 		return conn.Eval(ctx, `
-			if (!window.testUtterances) {
-		    window.testUtterances = [];
-		    chrome.ttsEngine.onSpeakWithAudioStream.addListener((utterance, options) => window.testUtterances.push({utterance: utterance, options: options}));
+			if (!self.testUtterances) {
+		    self.testUtterances = [];
+		    chrome.ttsEngine.onSpeakWithAudioStream.addListener((utterance, options) => self.testUtterances.push({utterance: utterance, options: options}));
 		  }
 	`, nil)
 	}

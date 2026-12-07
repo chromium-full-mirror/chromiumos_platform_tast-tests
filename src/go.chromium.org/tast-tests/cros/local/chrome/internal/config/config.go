@@ -247,13 +247,6 @@ func (c *Config) DisableAccessibilityManifestV3GoogleTts() bool {
 	return c.m.DisableAccessibilityManifestV3GoogleTts
 }
 
-// DisableAccessibilityManifestV3EspeakNGTts returns true if
-// `AccessibilityManifestV3EspeakNGTts` feature should be disabled.
-// That is, forcing to use MV2 Espeak-NG when it is true.
-func (c *Config) DisableAccessibilityManifestV3EspeakNGTts() bool {
-	return c.m.DisableAccessibilityManifestV3EspeakNGTts
-}
-
 // DisableAccessibilityManifestV3AccessibilityCommon returns true if
 // `AccessibilityManifestV3AccessibilityCommon` feature should be disabled.
 // That is, forcing to use MV2 accessibility common extension when it is true.
@@ -321,7 +314,6 @@ type MutableConfig struct {
 	EnableOOBETestAPI                                 bool             `reuse_match:"true"`
 	ProxyServer                                       string           `reuse_match:"true"`
 	DisableAccessibilityManifestV3GoogleTts           bool             `reuse_match:"true"`
-	DisableAccessibilityManifestV3EspeakNGTts         bool             `reuse_match:"true"`
 	DisableAccessibilityManifestV3AccessibilityCommon bool             `reuse_match:"true"`
 	InstallUserTestExtension                          bool             `reuse_match:"true"`
 }
@@ -362,7 +354,6 @@ func NewConfig(opts []Option) (*Config, error) {
 			EnableStackSampledMetrics:               false,
 			EnableOOBETestAPI:                       true,
 			DisableAccessibilityManifestV3GoogleTts: true,
-			DisableAccessibilityManifestV3EspeakNGTts:         true,
 			DisableAccessibilityManifestV3AccessibilityCommon: true,
 			InstallUserTestExtension:                          true,
 		},

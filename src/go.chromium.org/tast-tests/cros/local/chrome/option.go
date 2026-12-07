@@ -620,15 +620,6 @@ func EnableAccessibilityManifestV3GoogleTts() Option {
 	}
 }
 
-// EnableAccessibilityManifestV3EspeakNGTts returns an Option to enable
-// `AccessibilityManifestV3EspeakNGTts`.
-func EnableAccessibilityManifestV3EspeakNGTts() Option {
-	return func(cfg *config.MutableConfig) error {
-		cfg.DisableAccessibilityManifestV3EspeakNGTts = false
-		return nil
-	}
-}
-
 // EnableAccessibilityManifestV3AccessibilityCommon returns an Option to enable
 // `AccessibilityManifestV3AccessibilityCommon`.
 func EnableAccessibilityManifestV3AccessibilityCommon() Option {
