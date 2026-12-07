@@ -7,6 +7,7 @@ package firmware
 import (
 	"context"
 	"strconv"
+	"strings"
 	"time"
 
 	"go.chromium.org/tast-tests/cros/common/servo"
@@ -49,6 +50,22 @@ func ECReboot(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to fetch current boot ID: ", err)
 	}
 
+	initialCopy, err := h.Servo.GetString(ctx, servo.ECActiveCopy)
+	if err != nil {
+		s.Fatal("Failed to get initial EC active copy: ", err)
+	}
+	expectedCopyPrefix := "RO"
+	if strings.HasPrefix(initialCopy, "RW") {
+		expectedCopyPrefix = "RW"
+	}
+
+	hasEFS2, err := firmware.NewECTool(h.DUT, firmware.ECToolNameMain).HasEFS2(ctx)
+	if err != nil {
+		s.Log("Warning: failed to query EC EFS2 feature, assuming non-EFS2: ", err)
+		hasEFS2 = false
+	}
+	s.Logf("Initial EC active copy: %q (expecting prefix %q), hasEFS2=%v", initialCopy, expectedCopyPrefix, hasEFS2)
+
 	type rebootTestCase struct {
 		rebootName    string
 		rebootCommand string
@@ -82,8 +99,8 @@ func ECReboot(ctx context.Context, s *testing.State) {
 		start := time.Now()
 
 		if !tc.shouldBeOn {
-			if err := h.WaitForPowerStates(ctx, firmware.PowerStateInterval, firmware.PowerStateTimeout, "G3", "S5"); err != nil {
-				s.Fatal("Failed to get G3 or S5 powerstate: ", err)
+			if err := waitForAPOff(ctx, h, tc.rebootName, hasEFS2 && expectedCopyPrefix == "RW"); err != nil {
+				s.Fatalf("Failed waiting for AP-off after %s: %v", tc.rebootName, err)
 			}
 			testing.ContextLog(ctx, "Pressing power key to turn on DUT")
 			if err := h.Servo.KeypressWithDuration(ctx, servo.PowerKey, servo.Dur(h.Config.HoldPwrButtonPowerOn)); err != nil {
@@ -127,6 +144,40 @@ func ECReboot(ctx context.Context, s *testing.State) {
 
 		oldBootID = newBootID
 	}
+}
+
+func waitForAPOff(ctx context.Context, h *firmware.Helper, rebootName string, waitForEFS2RW bool) error {
+	if err := h.WaitForPowerStates(ctx, firmware.PowerStateInterval, firmware.PowerStateTimeout, "G3", "S5"); err != nil {
+		return errors.Wrap(err, "failed to get G3 or S5 powerstate")
+	}
+	if waitForEFS2RW {
+		testing.ContextLog(ctx, "Waiting for EC to jump to RW via EFS2 while AP is off")
+		if err := testing.Poll(ctx, func(ctx context.Context) error {
+			activeCopy, err := h.Servo.GetString(ctx, servo.ECActiveCopy)
+			if err != nil {
+				return errors.Wrap(err, "failed to get ec_active_copy")
+			}
+			if !strings.HasPrefix(activeCopy, "RW") {
+				return errors.Errorf("expected EC active copy RW after EFS2, got %q", activeCopy)
+			}
+			return nil
+		}, &testing.PollOptions{Timeout: 20 * time.Second, Interval: time.Second}); err != nil {
+			return errors.Wrap(err, "EC did not jump to RW in ap-off")
+		}
+	}
+	// GoBigSleepLint: wait for EC boot and AP-off settle before power press
+	if err := testing.Sleep(ctx, h.Config.ECBootToPwrButton); err != nil {
+		return errors.Wrap(err, "failed to sleep for EC boot to power button delay")
+	}
+	powerState, err := h.Servo.GetECSystemPowerState(ctx)
+	if err != nil {
+		return errors.Wrap(err, "failed to verify power state remained in G3 or S5")
+	}
+	trimmedState := strings.TrimPrefix(powerState, "AP_POWER_STATE_")
+	if !strings.EqualFold(trimmedState, "G3") && !strings.EqualFold(trimmedState, "S5") {
+		return errors.Errorf("expected DUT to stay in G3 or S5 after %s, got %q", rebootName, powerState)
+	}
+	return nil
 }
 
 func getECUptimeFromConsole(ctx context.Context, h *firmware.Helper) (float64, error) {
