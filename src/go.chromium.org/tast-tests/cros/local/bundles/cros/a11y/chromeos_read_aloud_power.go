@@ -80,8 +80,11 @@ func ChromeosReadAloudPower(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to find keyboard: ", err)
 	}
 
-	moreToolsItem := nodewith.Name("More tools").ClassName("MenuItemView")
-	readingModeItem := nodewith.NameStartingWith("Reading mode").ClassName("MenuItemView")
+	// Match app menu items by role rather than class name, since the class
+	// differs between app menu implementations (MenuItemView in AppMenu,
+	// AppMenuItemView in ActionAppMenu).
+	moreToolsItem := nodewith.Name("More tools").Role(role.MenuItem)
+	readingModeItem := nodewith.NameStartingWith("Reading mode").Role(role.MenuItem)
 	playAudioButton := nodewith.Name("Play / pause, keyboard shortcut k").Role(role.Button).ClassName("toolbar-button audio-controls")
 	pauseAudioButton := nodewith.Name("Play / pause, keyboard shortcut k").Role(role.Button).ClassName("toolbar-button audio-controls")
 
