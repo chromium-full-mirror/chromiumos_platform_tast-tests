@@ -408,16 +408,27 @@ func getLogsTail(logs string, n int) (string, int) {
 
 var ecUARTPowerStateRe = regexp.MustCompile(`(?:power state \d+ = ([A-Za-z0-9>-]+)|Power state: [A-Za-z0-9_]+ --> ([A-Za-z0-9_]+))`)
 
-func isSuspendPowerState(st string) bool {
-	return strings.Contains(st, "S0i") || st == "S3"
+func isSuspendWakeTransition(st string) bool {
+	switch st {
+	case "S0->S3", "S3->S0", "S0->S0ix", "S0ix->S0", "S0->S0i3", "S0i3->S0",
+		"S0S3", "S3S0", "S0S0ix", "S0ixS0", "S0S0i3", "S0i3S0":
+		return true
+	default:
+		return false
+	}
 }
 
-func isTransitionalECPowerState(st string) bool {
-	return strings.Contains(st, "->") || st == "S0S0ix" || st == "S0ixS0" || st == "S0S3" || st == "S3S0"
+func isSuspendPowerState(st string) bool {
+	switch st {
+	case "S3", "S0ix", "S0i3":
+		return true
+	default:
+		return false
+	}
 }
 
 // checkECUARTPowerCycle inspects captured EC UART output for a completed
-// S0ix/S3 -> S0 cycle or an unexpected steady power state (such as G3/S5).
+// S0ix/S3 -> S0 cycle or an unexpected power state (such as G3/S5 or S3->S5).
 func checkECUARTPowerCycle(ecLog string) (bool, error) {
 	matches := ecUARTPowerStateRe.FindAllStringSubmatch(ecLog, -1)
 	var states []string
@@ -427,7 +438,7 @@ func checkECUARTPowerCycle(ecLog string) (bool, error) {
 			st = strings.TrimPrefix(m[2], "SYS_POWER_STATE_")
 			st = strings.TrimPrefix(st, "AP_POWER_STATE_")
 		}
-		if isTransitionalECPowerState(st) {
+		if isSuspendWakeTransition(st) {
 			continue
 		}
 		if len(states) == 0 || states[len(states)-1] != st {
@@ -518,6 +529,26 @@ func verifyDUTSuspendedAfterStall(ctx context.Context, h *firmware.Helper, pre s
 	return true, fmt.Sprintf("suspend_stats %d->%d", pre.swSuccess, post.swSuccess)
 }
 
+type suspendCycleTracker struct {
+	suspended bool
+}
+
+func (t *suspendCycleTracker) step(currPowerState string) (done bool, breakErr error) {
+	// Skip expected S0 <-> S3/S0ix transitional states so sampling mid-transition
+	// does not fail the cycle between suspend and wake.
+	if isSuspendWakeTransition(currPowerState) {
+		return false, nil
+	}
+	if isSuspendPowerState(currPowerState) {
+		t.suspended = true
+		return false, nil
+	}
+	if currPowerState == "S0" {
+		return t.suspended, nil
+	}
+	return false, errors.Errorf("dut in unexpected powerstate %s, was expecting only one of S0, S0ix, or S3", currPowerState)
+}
+
 func timeSuspendWakeCycle(ctx context.Context, h *firmware.Helper, suspendSeconds int, readECUART func() string) error {
 	preSnap, preSnapErr := readDUTSuspendSnapshot(ctx, h)
 	if preSnapErr != nil {
@@ -545,14 +576,9 @@ func timeSuspendWakeCycle(ctx context.Context, h *firmware.Helper, suspendSecond
 
 	testing.ContextLog(ctx, "Checking for S0ix or S3 powerstate")
 
-	collectedPowerStates := make([]string, 0)
-
-	prevState := "S0"
-	collectedPowerStates = append(collectedPowerStates, prevState)
-
-	suspendStateIdx := -1
-	wakeStateIdx := -1
+	var tracker suspendCycleTracker
 	checkedDUTFallback := false
+	pollBroken := false
 
 	timeTaken := time.Since(start)
 	var timeToSuspend time.Duration
@@ -565,68 +591,51 @@ func timeSuspendWakeCycle(ctx context.Context, h *firmware.Helper, suspendSecond
 			return errors.Wrap(err, "failed to get power state")
 		}
 
-		prevState = collectedPowerStates[len(collectedPowerStates)-1]
-		if currPowerState == prevState {
-			if suspendStateIdx == -1 && currPowerState == "S0" && timeTaken >= expectedSuspendtime {
-				if readECUART != nil {
-					completed, uartErr := checkECUARTPowerCycle(readECUART())
-					if uartErr != nil {
-						return testing.PollBreak(uartErr)
-					}
-					if completed {
-						testing.ContextLogf(ctx, "WARNING: servod polling missed S0ix/S3 window after %s, but EC UART confirmed suspend/wake cycle", timeTaken)
-						return nil
-					}
-				}
-				if preSnapErr == nil && !checkedDUTFallback {
-					checkedDUTFallback = true
-					if verified, detail := verifyDUTSuspendedAfterStall(ctx, h, preSnap); verified {
-						testing.ContextLogf(ctx, "WARNING: servod polling missed S0ix/S3 window after %s, but DUT confirmed suspend/wake (%s)", timeTaken, detail)
-						return nil
-					}
-				}
-			}
-			// No state change, continue polling for power state.
-			return errors.Errorf("did not exit from power state %s", prevState)
+		wasSuspended := tracker.suspended
+		done, breakErr := tracker.step(currPowerState)
+		if breakErr != nil {
+			pollBroken = true
+			return testing.PollBreak(breakErr)
 		}
-		collectedPowerStates = append(collectedPowerStates, currPowerState)
-
-		if isSuspendPowerState(currPowerState) {
-			suspendStateIdx = len(collectedPowerStates) - 1
-			testing.ContextLogf(ctx, "Suspended after %s seconds", timeTaken)
-			timeToSuspend = timeTaken
-		}
-
-		if suspendStateIdx != -1 && currPowerState == "S0" {
-			wakeStateIdx = len(collectedPowerStates) - 1
-			if !isSuspendPowerState(prevState) {
-				unexpStates := collectedPowerStates[suspendStateIdx:]
-				err := errors.Errorf("got unexpected powerstates %v between suspend and wake", unexpStates)
-				// DUT is awake, break poll to stop checking power state, report unexpected power state.
-				return testing.PollBreak(err)
-			}
-			// DUT has successfully completed suspend/wake cycle, exit poll.
+		if done {
 			testing.ContextLogf(ctx, "Woke from suspend %s seconds after suspending", timeTaken-timeToSuspend)
 			return nil
 		}
-
-		// Account for power states like S0i3 that show up on AMD.
-		if !isSuspendPowerState(currPowerState) && !strings.Contains(currPowerState, "S0") {
-			// If unexpected power state encountered, exit poll immediately and report error.
-			err := errors.Errorf("dut in unexpected powerstate %s, was expecting only one of S0, S0ix, or S3", currPowerState)
-			return testing.PollBreak(err)
+		if !wasSuspended && tracker.suspended {
+			testing.ContextLogf(ctx, "Suspended after %s seconds", timeTaken)
+			timeToSuspend = timeTaken
+		}
+		if !tracker.suspended && currPowerState == "S0" && timeTaken >= expectedSuspendtime {
+			if readECUART != nil {
+				completed, uartErr := checkECUARTPowerCycle(readECUART())
+				if uartErr != nil {
+					pollBroken = true
+					return testing.PollBreak(uartErr)
+				}
+				if completed {
+					testing.ContextLogf(ctx, "WARNING: servod polling missed S0ix/S3 window after %s, but EC UART confirmed suspend/wake cycle", timeTaken)
+					return nil
+				}
+			}
+			if preSnapErr == nil && !checkedDUTFallback {
+				checkedDUTFallback = true
+				if verified, detail := verifyDUTSuspendedAfterStall(ctx, h, preSnap); verified {
+					testing.ContextLogf(ctx, "WARNING: servod polling missed S0ix/S3 window after %s, but DUT confirmed suspend/wake (%s)", timeTaken, detail)
+					return nil
+				}
+			}
 		}
 
 		// Keep running the poll, eventually it will either complete or timeout.
 		return errors.Errorf("Waiting for suspend/wake cycle to complete, currently in state: %s", currPowerState)
 
 	}, &testing.PollOptions{Timeout: maxWaitTime, Interval: 250 * time.Millisecond}); err != nil {
-		if suspendStateIdx == -1 {
-			return errors.Wrapf(err, "failed to get S0ix or S3 powerstate at all after suspend, waited for %s (expected time to suspend was less than %s)", maxWaitTime, expectedSuspendtime)
-		} else if wakeStateIdx == -1 {
-			return errors.Wrapf(err, "dut was able to suspend but failed to wake after suspend in maximum alloted time of %s", maxWaitTime)
-		} else {
+		if pollBroken {
 			return errors.Wrap(err, "failed to poll for full suspend/wake cycle")
+		} else if !tracker.suspended {
+			return errors.Wrapf(err, "failed to get S0ix or S3 powerstate at all after suspend, waited for %s (expected time to suspend was less than %s)", maxWaitTime, expectedSuspendtime)
+		} else {
+			return errors.Wrapf(err, "dut was able to suspend but failed to wake after suspend in maximum alloted time of %s", maxWaitTime)
 		}
 	}
 

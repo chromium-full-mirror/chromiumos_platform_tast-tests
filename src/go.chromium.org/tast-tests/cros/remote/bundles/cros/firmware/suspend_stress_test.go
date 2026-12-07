@@ -57,6 +57,19 @@ func TestCheckECUARTPowerCycle(t *gotesting.T) {
 				"[5.000 power state 4 = S0, in 0x0007]\n",
 			wantErr: true,
 		},
+		{
+			name: "unexpected_transition_to_s5",
+			ecLog: "[1.002 power state 2 = S3, in 0x000a]\n" +
+				"[2.000 power state 8 = S3->S5, in 0x0000]\n" +
+				"[5.000 power state 3 = S0, in 0x000f]\n",
+			wantErr: true,
+		},
+		{
+			name: "unexpected_s0ix_transition_to_s5",
+			ecLog: "[1.002 power state 5 = S0ix->S5, in 0x0000]\n" +
+				"[5.000 power state 4 = S0, in 0x0007]\n",
+			wantErr: true,
+		},
 	} {
 		t.Run(tc.name, func(t *gotesting.T) {
 			got, err := checkECUARTPowerCycle(tc.ecLog)
@@ -107,5 +120,139 @@ func TestSuspendSnapshot(t *gotesting.T) {
 	}
 	if !didDUTSuspend(s3Pre, s3Post) {
 		t.Errorf("didDUTSuspend(s3 increased) = false, want true")
+	}
+}
+
+func TestSuspendCycleTracker(t *gotesting.T) {
+	for _, tc := range []struct {
+		name          string
+		polls         []string
+		want          bool
+		wantSuspended bool
+		wantErr       bool
+	}{
+		{
+			name:          "s3_with_transitional_states",
+			polls:         []string{"S0", "S0->S3", "S3", "S3", "S3->S0", "S0"},
+			want:          true,
+			wantSuspended: true,
+		},
+		{
+			name:          "s0ix_with_legacy_transitional_states",
+			polls:         []string{"S0", "S0->S0ix", "S0ix", "S0ix->S0", "S0"},
+			want:          true,
+			wantSuspended: true,
+		},
+		{
+			name:          "s0ix_with_zephyr_transitional_states",
+			polls:         []string{"S0", "S0S0ix", "S0ix", "S0ixS0", "S0"},
+			want:          true,
+			wantSuspended: true,
+		},
+		{
+			name:          "s3_with_zephyr_transitional_states",
+			polls:         []string{"S0", "S0S3", "S3", "S3S0", "S0"},
+			want:          true,
+			wantSuspended: true,
+		},
+		{
+			name:          "amd_s0i3_with_transitional_states",
+			polls:         []string{"S0", "S0->S0i3", "S0i3", "S0i3->S0", "S0"},
+			want:          true,
+			wantSuspended: true,
+		},
+		{
+			name:          "aborted_s0ix_transition_does_not_pass",
+			polls:         []string{"S0", "S0->S0ix", "S0"},
+			want:          false,
+			wantSuspended: false,
+		},
+		{
+			name:          "missed_suspend_only_saw_wake_transition",
+			polls:         []string{"S0", "S3->S0", "S0"},
+			want:          false,
+			wantSuspended: false,
+		},
+		{
+			name:          "stuck_in_s3_to_s0_does_not_pass",
+			polls:         []string{"S0", "S3", "S3->S0", "S3->S0"},
+			want:          false,
+			wantSuspended: true,
+		},
+		{
+			name:          "unexpected_s5_before_suspend",
+			polls:         []string{"S0", "S5"},
+			wantSuspended: false,
+			wantErr:       true,
+		},
+		{
+			name:          "unexpected_s0_to_s5_before_suspend",
+			polls:         []string{"S0", "S0->S5"},
+			wantSuspended: false,
+			wantErr:       true,
+		},
+		{
+			name:          "unexpected_s0ix_to_s5_transition",
+			polls:         []string{"S0", "S0ix->S5", "S0"},
+			wantSuspended: false,
+			wantErr:       true,
+		},
+		{
+			name:          "unexpected_s3_to_s5_transition",
+			polls:         []string{"S0", "S3", "S3->S5"},
+			wantSuspended: true,
+			wantErr:       true,
+		},
+		{
+			name:          "unexpected_zephyr_s3s4_transition",
+			polls:         []string{"S0", "S3", "S3S4"},
+			wantSuspended: true,
+			wantErr:       true,
+		},
+		{
+			name:          "unexpected_zephyr_s3g3_transition",
+			polls:         []string{"S0", "S3", "S3G3"},
+			wantSuspended: true,
+			wantErr:       true,
+		},
+		{
+			name:          "unexpected_s5_after_s3",
+			polls:         []string{"S0", "S3", "S5"},
+			wantSuspended: true,
+			wantErr:       true,
+		},
+		{
+			name:          "unexpected_s0_to_s5_transition",
+			polls:         []string{"S0", "S3", "S0->S5"},
+			wantSuspended: true,
+			wantErr:       true,
+		},
+	} {
+		t.Run(tc.name, func(t *gotesting.T) {
+			var tracker suspendCycleTracker
+			var done bool
+			var err error
+			for i, st := range tc.polls {
+				done, err = tracker.step(st)
+				if err != nil {
+					break
+				}
+				if done {
+					if i != len(tc.polls)-1 {
+						t.Fatalf("step(%v) completed early at index %d (%q)", tc.polls, i, st)
+					}
+					break
+				}
+			}
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("step(%v) err = %v, wantErr %v", tc.polls, err, tc.wantErr)
+			}
+			if done != tc.want {
+				t.Errorf("step(%v) done = %v, want %v", tc.polls, done, tc.want)
+			}
+			if tracker.suspended != tc.wantSuspended {
+				t.Errorf("step(%v) suspended = %v, want %v", tc.polls, tracker.suspended, tc.wantSuspended)
+			}
+		})
 	}
 }
