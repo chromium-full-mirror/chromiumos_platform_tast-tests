@@ -89,18 +89,12 @@ func ECReboot(ctx context.Context, s *testing.State) {
 			s.Fatalf("Failed to sync before %s: %s", tc.rebootName, err)
 		}
 
-		previousUptime, err := getECUptimeFromConsole(ctx, h)
-		if err != nil {
-			s.Fatal("Failed to get ec uptime: ", err)
-		}
-
 		h.DisconnectDUT(ctx)
 		s.Logf("Rebooting via %s", tc.rebootName)
+		start := time.Now()
 		if err := h.Servo.RunECCommand(ctx, tc.rebootCommand); err != nil {
 			s.Fatalf("Failed to reboot via %s: %s", tc.rebootName, err)
 		}
-
-		start := time.Now()
 
 		if tc.wake != wakeAuto {
 			if err := waitForAPOff(ctx, h, tc.rebootName, hasEFS2 && expectedCopyPrefix == "RW"); err != nil {
@@ -114,10 +108,10 @@ func ECReboot(ctx context.Context, s *testing.State) {
 				}
 			case wakeReboot:
 				testing.ContextLog(ctx, "Rebooting EC from AP-off to power on DUT")
+				start = time.Now()
 				if err := h.Servo.RunECCommand(ctx, "reboot"); err != nil {
 					s.Fatalf("Failed to reboot EC from AP-off: %s", err)
 				}
-				start = time.Now()
 			default:
 				s.Fatalf("Unexpected wake mode %d for %s", tc.wake, tc.rebootName)
 			}
@@ -138,14 +132,20 @@ func ECReboot(ctx context.Context, s *testing.State) {
 			}
 		}()
 
+		if err := h.Servo.CheckECActiveCopyMatch(ctx, expectedCopyPrefix); err != nil {
+			s.Fatalf("Unexpected EC active copy after %s: %v", tc.rebootName, err)
+		}
+
 		newUptime, err := getECUptimeFromConsole(ctx, h)
 		if err != nil {
 			s.Fatal("Failed to get ec uptime: ", err)
 		}
-		end := time.Since(start).Seconds()
+		elapsed := time.Since(start).Seconds()
+		s.Logf("%s EC uptime: %.3fs, elapsed: %.3fs", tc.rebootName, newUptime, elapsed)
 
-		if (newUptime - end) > previousUptime {
-			s.Fatalf("Expected uptime to reset, but did not previous %.3f, new %.3f, duration of reset: %.3f", previousUptime, newUptime, end)
+		// Allow 5% margin for EC low-frequency oscillator drift vs host clock.
+		if newUptime > elapsed*1.05 {
+			s.Fatalf("Expected uptime to reset after %s, uptime %.3fs, elapsed %.3fs", tc.rebootName, newUptime, elapsed)
 		}
 
 		newBootID, err := dut.ReadBootID(ctx, h.DUT.Conn())
