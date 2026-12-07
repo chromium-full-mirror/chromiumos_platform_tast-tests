@@ -66,20 +66,24 @@ func ECReboot(ctx context.Context, s *testing.State) {
 	}
 	s.Logf("Initial EC active copy: %q (expecting prefix %q), hasEFS2=%v", initialCopy, expectedCopyPrefix, hasEFS2)
 
+	type wakeMode int
+	const (
+		wakeAuto wakeMode = iota
+		wakePowerKey
+		wakeReboot
+	)
+
 	type rebootTestCase struct {
 		rebootName    string
 		rebootCommand string
-		shouldBeOn    bool
+		wake          wakeMode
 	}
 
 	for _, tc := range []rebootTestCase{
-		{"EC reboot", "reboot", true},
-		{"EC hard reboot", "reboot hard", true},
-		{"EC AP-off", "reboot ap-off", false},
-		// The last "reboot test case" is actually telling the EC to reboot
-		// the machine which will eventually lead to the machine being on
-		// and returning from AP-off (or any other) state no matter what.
-		{"EC reboot to power-up", "reboot", true},
+		{"EC reboot", "reboot", wakeAuto},
+		{"EC hard reboot", "reboot hard", wakeAuto},
+		{"EC AP-off", "reboot ap-off", wakePowerKey},
+		{"EC reboot from AP-off", "reboot ap-off", wakeReboot},
 	} {
 		if err := h.DUT.Conn().CommandContext(ctx, "sync").Run(); err != nil {
 			s.Fatalf("Failed to sync before %s: %s", tc.rebootName, err)
@@ -98,13 +102,24 @@ func ECReboot(ctx context.Context, s *testing.State) {
 
 		start := time.Now()
 
-		if !tc.shouldBeOn {
+		if tc.wake != wakeAuto {
 			if err := waitForAPOff(ctx, h, tc.rebootName, hasEFS2 && expectedCopyPrefix == "RW"); err != nil {
 				s.Fatalf("Failed waiting for AP-off after %s: %v", tc.rebootName, err)
 			}
-			testing.ContextLog(ctx, "Pressing power key to turn on DUT")
-			if err := h.Servo.KeypressWithDuration(ctx, servo.PowerKey, servo.Dur(h.Config.HoldPwrButtonPowerOn)); err != nil {
-				s.Fatal("Failed to press power key on DUT: ", err)
+			switch tc.wake {
+			case wakePowerKey:
+				testing.ContextLog(ctx, "Pressing power key to turn on DUT")
+				if err := h.Servo.KeypressWithDuration(ctx, servo.PowerKey, servo.Dur(h.Config.HoldPwrButtonPowerOn)); err != nil {
+					s.Fatal("Failed to press power key on DUT: ", err)
+				}
+			case wakeReboot:
+				testing.ContextLog(ctx, "Rebooting EC from AP-off to power on DUT")
+				if err := h.Servo.RunECCommand(ctx, "reboot"); err != nil {
+					s.Fatalf("Failed to reboot EC from AP-off: %s", err)
+				}
+				start = time.Now()
+			default:
+				s.Fatalf("Unexpected wake mode %d for %s", tc.wake, tc.rebootName)
 			}
 		}
 
