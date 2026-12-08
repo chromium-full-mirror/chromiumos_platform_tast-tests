@@ -26,11 +26,7 @@ import (
 	"go.chromium.org/tast/core/testing"
 )
 
-type serverType int
-
 const (
-	prodServer serverType = iota
-	stagingServer
 	whiteWallpaperFileName string = "basic_detections_white_wallpaper.jpg"
 	chromeIconFileName     string = "basic_detections_logo_chrome.png"
 )
@@ -46,15 +42,6 @@ func init() {
 		Timeout:      12 * time.Minute,
 		Data:         []string{chromeIconFileName, whiteWallpaperFileName},
 		VarDeps:      uidetection.UIDetectionVars,
-		Params: []testing.Param{
-			{
-				Val: prodServer,
-			},
-			{
-				Name: "staging_server",
-				Val:  stagingServer,
-			},
-		},
 	})
 }
 
@@ -86,7 +73,6 @@ func BasicDetections(ctx context.Context, s *testing.State) {
 	if err != nil {
 		s.Fatal("Failed to start Chrome: ", err)
 	}
-	server := s.Param().(serverType)
 
 	cleanupCtx := ctx
 	ctx, cancel := ctxutil.Shorten(cleanupCtx, 15*time.Second)
@@ -104,16 +90,7 @@ func BasicDetections(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to enter clamshell mode: ", err)
 	}
 
-	var ud *uidetection.Context
-	if server == prodServer {
-		ud = uidetection.NewDefault(tconn)
-	} else {
-		keyType := s.RequiredVar(uidetection.KeyType)
-		key := s.RequiredVar(uidetection.Key)
-		serverAddr := "staging-chromeosuidetection.sandbox.googleapis.com:443"
-		ud = uidetection.New(tconn, keyType, key, serverAddr)
-	}
-	ud = ud.SaveResizedScreenshots()
+	ud := uidetection.NewDefault(tconn).SaveResizedScreenshots()
 
 	ui := uiauto.New(tconn)
 
