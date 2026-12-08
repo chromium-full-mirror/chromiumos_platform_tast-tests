@@ -197,7 +197,7 @@ func (h *HRTelemetryHelper) checkError(ctx context.Context, err error) error {
 
 // SetMicrophone sets the microphone to the given state.
 func (h *HRTelemetryHelper) SetMicrophone(ctx context.Context, expectedOn bool) error {
-	return h.meetConn.Eval(ctx, fmt.Sprintf("hrTelemetryApi.setMicMuted(%t)", expectedOn), nil)
+	return h.meetConn.Eval(ctx, fmt.Sprintf("hrTelemetryApi.setMicMuted(%t)", !expectedOn), nil)
 }
 
 // SetCamera sets the camera to the given state.
