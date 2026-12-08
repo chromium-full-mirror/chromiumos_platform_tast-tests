@@ -139,6 +139,19 @@ func (e *omniboxEnv) focusedOmniboxValue(ctx context.Context) (string, error) {
 	return info.Value, nil
 }
 
+func (e *omniboxEnv) verifyOmniboxValue(expected string) action.Action {
+	return func(ctx context.Context) error {
+		v, err := e.focusedOmniboxValue(ctx)
+		if err != nil {
+			return err
+		}
+		if v != expected {
+			return errors.Errorf("unexpected omnibox value: got %q, want %q", v, expected)
+		}
+		return nil
+	}
+}
+
 // visitAction returns an action that runs the desk action a as one visit
 // and counts it. If a returns an error wrapping errOmniboxNotFocused, the
 // visit is counted as skipped and the action returns nil.

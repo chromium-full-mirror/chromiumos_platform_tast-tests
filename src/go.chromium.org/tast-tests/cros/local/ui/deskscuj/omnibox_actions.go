@@ -44,10 +44,14 @@ func (e *omniboxEnv) classicSequence(ctx context.Context) error {
 // navigateViaOmnibox types the URL of page n into the focused omnibox,
 // presses Enter, and waits for the page.
 func (e *omniboxEnv) navigateViaOmnibox(ctx context.Context, n int) error {
-	if err := uiauto.Combine(fmt.Sprintf("type the URL of page %d and press Enter", n),
-		e.typeAtCadence(e.typedPageURL(n)),
-		e.kw.AccelAction("Enter"),
-	)(ctx); err != nil {
+	url := e.typedPageURL(n)
+	if err := uiauto.Retry(3,
+		uiauto.Combine(fmt.Sprintf("type the URL of page %d and press Enter", n),
+			e.focusOmnibox(),
+			e.typeAtCadence(url),
+			e.verifyOmniboxValue(url),
+			e.kw.AccelAction("Enter"),
+		))(ctx); err != nil {
 		return err
 	}
 	if err := e.waitForActiveWindowTitle(ctx, omniboxPageTitle(n), omniboxPageLoadTimeout); err != nil {
@@ -159,10 +163,6 @@ func (e *omniboxEnv) openWindowsViaOmnibox(ctx context.Context) (string, error) 
 		}
 		e.newWindowLatencies = append(e.newWindowLatencies, time.Since(start))
 
-		// Navigate away from the NTP immediately.
-		if err := e.focusOmnibox()(ctx); err != nil {
-			return "", err
-		}
 		if err := e.navigateViaOmnibox(ctx, n); err != nil {
 			return "", err
 		}
