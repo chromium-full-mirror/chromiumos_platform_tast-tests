@@ -32,12 +32,21 @@ const (
 )
 
 // classicSequence runs the desk-1 sequence: Ctrl+L; type a corpus string;
-// Down, Down; Esc, Esc.
+// Down, Down; Esc four times.
+//
+// Esc unwinds the omnibox in four stages: it reverts the selected
+// suggestion to the typed text, closes the popup, reverts the typed text to
+// the page URL, and unfocuses the omnibox. All four are needed: after only
+// the first two, the typed text stays in the focused omnibox, and with the
+// full WebUI popup (WebUIOmniboxFullPopup), whose input is part of the
+// popup, the popup then stays open, even after the desk is switched. After
+// all four, the popup is hidden between visits in every variant, and the
+// next visit shows it again.
 func (e *omniboxEnv) classicSequence(ctx context.Context) error {
 	return uiauto.Combine("type in the omnibox and dismiss the popup",
 		e.focusOmnibox(),
 		e.typeAtCadence(e.nextCorpus()),
-		e.kw.TypeSequenceAction([]string{"Down", "Down", "Esc", "Esc"}),
+		e.kw.TypeSequenceAction([]string{"Down", "Down", "Esc", "Esc", "Esc", "Esc"}),
 	)(ctx)
 }
 

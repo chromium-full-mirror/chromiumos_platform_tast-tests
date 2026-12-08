@@ -87,14 +87,18 @@ func (e *omniboxEnv) disableAim(ctx context.Context, reason string) {
 	e.aimDisabled = true
 }
 
-// revertOmnibox restores the omnibox to the page's unmodified URL. Esc
-// doesn't revert typed text, but clearing the text and pressing Esc twice
-// does. The omnibox is left unfocused. If the omnibox can't be focused,
-// nothing is typed and it returns an error wrapping errOmniboxNotFocused.
+// revertOmnibox restores the omnibox to the page's unmodified URL and
+// leaves it unfocused. It focuses the omnibox, since it may be unfocused
+// with typed text (e.g. the AI Mode prompt after the AI Mode popup is
+// closed), then presses Esc four times, like classicSequence: Esc closes
+// the popup, reverts the typed text to the page URL, and unfocuses the
+// omnibox, one stage per press; presses after the omnibox is unfocused go
+// to the page and do nothing. If the omnibox can't be focused, nothing is
+// typed and it returns an error wrapping errOmniboxNotFocused.
 func (e *omniboxEnv) revertOmnibox(ctx context.Context) error {
 	return uiauto.Combine("revert the Omnibox",
 		e.focusOmnibox(),
-		e.kw.TypeSequenceAction([]string{"Backspace", "Esc", "Esc"}),
+		e.kw.TypeSequenceAction([]string{"Esc", "Esc", "Esc", "Esc"}),
 	)(ctx)
 }
 
