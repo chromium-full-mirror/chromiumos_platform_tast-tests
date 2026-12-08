@@ -43,8 +43,6 @@ func init() {
 		},
 		BugComponent:   "b:1318544", // ChromeOS > Software > System Services > Connectivity > General
 		LifeCycleStage: testing.LifeCycleInDevelopment,
-		// TODO(b/542029943): Re-enable once the test is stable.
-		// Attr:           []string{"group:network", "network_e2e_unstable"},
 		// The servo_v4p1 is required to use the servo.OnOff() API with servo.DutEthPwrEn.
 		// See b/359743894 for more details.
 		TestBedDeps:  append([]string{tbdep.ServoComponent("servo_v4p1")}, tbdep.ServoPresentAndWorking...),
@@ -56,7 +54,8 @@ func init() {
 		},
 		Params: []testing.Param{
 			{
-				Name: "plugged_in",
+				Name:      "plugged_in",
+				ExtraAttr: []string{"group:network", "network_e2e_unstable"},
 				Val: ethernetDisconnectTestParam{
 					numTrials:     1,
 					verifications: []ethernetDisconnectTestAction{networkAvailable(true /* expectedAvailable */)},
@@ -64,6 +63,8 @@ func init() {
 				Timeout: 3 * time.Minute,
 			}, {
 				Name: "unplugged",
+				// TODO(b/585151926): Re-enable once it no longer hangs reven DUTs.
+				// ExtraAttr: []string{"group:network", "network_e2e_unstable"},
 				Val: ethernetDisconnectTestParam{
 					setups:    []ethernetDisconnectTestAction{ethernetControl(servo.Off)},
 					numTrials: 1,
@@ -74,7 +75,8 @@ func init() {
 				},
 				Timeout: 3 * time.Minute,
 			}, {
-				Name: "replugged_in",
+				Name:      "replugged_in",
+				ExtraAttr: []string{"group:network", "network_e2e_unstable"},
 				Val: ethernetDisconnectTestParam{
 					setups: []ethernetDisconnectTestAction{
 						ethernetControl(servo.Off),
@@ -85,7 +87,8 @@ func init() {
 				},
 				Timeout: 3 * time.Minute,
 			}, {
-				Name: "reboot",
+				Name:      "reboot",
+				ExtraAttr: []string{"group:network", "network_e2e_unstable"},
 				Val: ethernetDisconnectTestParam{
 					setups:        []ethernetDisconnectTestAction{ethernetDisconnectReboot},
 					numTrials:     2,
@@ -93,7 +96,8 @@ func init() {
 				},
 				Timeout: 3*time.Minute + 2*ethernetDisconnectRebootTimeout,
 			}, {
-				Name: "suspend",
+				Name:      "suspend",
+				ExtraAttr: []string{"group:network", "network_e2e_unstable"},
 				Val: ethernetDisconnectTestParam{
 					setups:        []ethernetDisconnectTestAction{ethernetDisconnectSuspend},
 					numTrials:     2,

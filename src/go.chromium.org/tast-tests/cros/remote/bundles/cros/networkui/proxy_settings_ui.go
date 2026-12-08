@@ -32,9 +32,8 @@ func init() {
 		},
 		BugComponent:   "b:156085", // ChromeOS > Platform > baseOS > Networking
 		LifeCycleStage: testing.LifeCycleOwnerMonitored,
-		// TODO(b/542029943): Re-enable once the test is stable.
-		// Attr:           []string{"group:wificell_network_cellular"}, // Add "group:release-health", "release-health_wifi" after stabilized.
-		TestBedDeps: []string{tbdep.Wificell, tbdep.WifiStateNormal, tbdep.BluetoothStateNormal, tbdep.PeripheralWifiStateWorking},
+		Attr:           []string{"group:wificell_network_cellular"}, // Add "group:release-health", "release-health_wifi" after stabilized.
+		TestBedDeps:    []string{tbdep.Wificell, tbdep.WifiStateNormal, tbdep.BluetoothStateNormal, tbdep.PeripheralWifiStateWorking},
 		ServiceDeps: []string{
 			wificell.ProxyFixtServiceDepsProxySetting,
 			wificell.ProxyFixtServiceDepsChromeBrowser,
