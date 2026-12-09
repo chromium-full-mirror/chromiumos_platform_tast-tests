@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -451,13 +452,34 @@ type imageCandidate struct {
 	Filenames []string
 }
 
+const firmwareImageArchivePrefix = "gs://firmware-image-archive/"
+
+// A url like gs://chromeos-image-archive/firmware-brya-14505.B-branch/R100-14505.832.0-1-8730368903603296945/brya/firmware_from_source.tar.bz2
+// becomes gs://firmware-image-archive/brya/firmware-brya-14505.B/14505.832.0/omnigul.14505.832.0.tar.bz2
+var legacyURLWithDirRE = regexp.MustCompile(`^gs://(?:chromeos|firmware)-image-archive/(?:([^/]+)/)?(firmware-[^/]*?)(?:-branch(?:-firmware)?)?/(?:R\d+-)?(\d+\.\d+\.\d+)[-\d]*/(?:([^/]+)/)?firmware_from_source\.tar\.bz2$`)
+
 // A url like gs://chromeos-image-archive/firmware-brya-14505.B-branch/R100-14505.832.0-1-8730368903603296945/brya/firmware_from_source.tar.bz2
 // becomes gs://firmware-image-archive/firmware-brya-14505.B/14505.832.0/omnigul.14505.832.0.tar.bz2
-var legacyURLRE = regexp.MustCompile(`^gs://(?:chromeos|firmware)-image-archive/(?:[^/]*/)?(firmware-[^/]*)(?:-branch(?:-firmware)?)?/(?:R\d+-)?(\d+\.\d+\.\d+)[-\d]*/.*`)
+var legacyURLRE = regexp.MustCompile(`^gs://(?:chromeos|firmware)-image-archive/(?:([^/]+)/)?(firmware-[^/]*?)(?:-branch(?:-firmware)?)?/(?:R\d+-)?(\d+\.\d+\.\d+)[-\d]*/.*`)
 
 // A url like gs://firmware-image-archive/firmware-ec-R135-16209.5.B/16209.5.25/ or gs://chromeos-image-archive/firmware-zephyr-postsubmit/R136-16217.0.0-108800-8720748254242768705/
 // with a trailing slash needs the version number extracted so we can append the single target tar file.
 var versionedDirRE = regexp.MustCompile(`^(gs://.*)/((?:R\d+-)?(\d+\.\d+\.\d+)[-\d]*)/$`)
+
+// boardBranchRE extracts the board name from a per-board firmware branch such as
+// "firmware-corsola-15194.B", "firmware-android-nissa-15217.B", or
+// "firmware-nissa-target-nissa-15217.B".
+var boardBranchRE = regexp.MustCompile(`^firmware-(?:android-)?([a-z0-9_]+)(?:-target-[^-]+)?-\d+`)
+
+// legacyECBaseboards maps legacy CROS-EC boards whose EC build.mk sets
+// BASEBOARD to the baseboard directory where older branches uploaded artifacts.
+var legacyECBaseboards = map[string]string{
+	"constitution": "brask",
+	"icarus":       "kukui",
+	"jacuzzi":      "kukui",
+	"puff":         "hatch",
+	"strongbad":    "trogdor",
+}
 
 // The legacy builder (i.e. firmware-brya-14505.B) creates files using the coreboot name
 // gs://firmware-image-archive/firmware-brya-14505.B/14505.846.0/omnigul.14505.846.0.tar.bz2
@@ -476,44 +498,268 @@ func titleCase(s string) string {
 	return string(fixed)
 }
 
+func normalizeFirmwareBranch(branch string) string {
+	branch = strings.TrimSuffix(branch, "-branch-firmware")
+	branch = strings.TrimSuffix(branch, "-branch")
+	return branch
+}
+
+func extractBoardFromBranch(branch string) string {
+	m := boardBranchRE.FindStringSubmatch(branch)
+	if m == nil {
+		return ""
+	}
+	switch m[1] {
+	case "ec", "ap", "android", "zephyr", "ish":
+		return ""
+	default:
+		return m[1]
+	}
+}
+
+func appendUniqueString(dst []string, s string) []string {
+	if s == "" || slices.Contains(dst, s) {
+		return dst
+	}
+	return append(dst, s)
+}
+
+func isPostsubmitArchiveDir(dir string) bool {
+	return strings.Contains(dir, "-postsubmit/") || strings.Contains(dir, "-postsubmit-")
+}
+
+func supportsLegacyBCSArchive(dir string) bool {
+	return !strings.Contains(dir, "/firmware-R") &&
+		!strings.Contains(dir, "/firmware-ap-R") &&
+		!strings.Contains(dir, "/firmware-ec-R") &&
+		!strings.Contains(dir, "/firmware-ec-legacy-R") &&
+		!strings.Contains(dir, "/firmware-android-R") &&
+		!strings.Contains(dir, "/firmware-zephyr-") &&
+		!isPostsubmitArchiveDir(dir)
+}
+
+func supportsUnversionedECArchive(dir string) bool {
+	return strings.Contains(dir, "/firmware-ec-R") && !isPostsubmitArchiveDir(dir)
+}
+
+// firmwareArchiveDirCandidates expands a versioned directory prefix (such as
+// "gs://firmware-image-archive/firmware-nissa-15217.B") and version directory
+// (verDir, with normalized shortVer) into ordered, deduplicated full directory
+// prefixes including the version segment:
+//   - allDirs: every directory to search for standard versioned .tar.bz2 archives.
+//   - primaryDirs: directories on non-alternated branches (used for legacy BCS
+//     .tbz2 and unversioned .EC.tar.bz2 filenames).
+//
+// For gs://firmware-image-archive/ URLs, canonical
+// {board}/{normalized_branch}/{shortVer} directories are ordered before
+// unprefixed legacy fallbacks (b/594867851).
+func firmwareArchiveDirCandidates(dirPrefix, verDir, shortVer string, isEC bool, hintBoards ...string) (allDirs, primaryDirs []string) {
+	rawFull := dirPrefix + "/" + verDir
+	rest, isFIA := strings.CutPrefix(dirPrefix, firmwareImageArchivePrefix)
+	if !isFIA {
+		allDirs = appendUniqueString(allDirs, rawFull)
+		primaryDirs = appendUniqueString(primaryDirs, rawFull)
+		if isEC {
+			if strings.Contains(dirPrefix, "firmware-ec-R") {
+				allDirs = appendUniqueString(allDirs, strings.Replace(dirPrefix, "firmware-ec-R", "firmware-ec-legacy-R", 1)+"/"+verDir)
+			} else if strings.Contains(dirPrefix, "firmware-ec-legacy-R") {
+				allDirs = appendUniqueString(allDirs, strings.Replace(dirPrefix, "firmware-ec-legacy-R", "firmware-ec-R", 1)+"/"+verDir)
+			}
+		}
+		return allDirs, primaryDirs
+	}
+
+	parts := strings.Split(rest, "/")
+	var prefixBoard, rawBranch string
+	switch len(parts) {
+	case 1:
+		rawBranch = parts[0]
+	case 2:
+		prefixBoard = parts[0]
+		rawBranch = parts[1]
+	default:
+		return []string{rawFull}, []string{rawFull}
+	}
+	if !strings.HasPrefix(rawBranch, "firmware-") {
+		return []string{rawFull}, []string{rawFull}
+	}
+
+	branch := normalizeFirmwareBranch(rawBranch)
+	type branchSpec struct {
+		name      string
+		isPrimary bool
+	}
+	var branches []branchSpec
+	addBranch := func(name string, isPrimary bool) {
+		if name == "" {
+			return
+		}
+		for i := range branches {
+			if branches[i].name == name {
+				if isPrimary {
+					branches[i].isPrimary = true
+				}
+				return
+			}
+		}
+		branches = append(branches, branchSpec{name: name, isPrimary: isPrimary})
+	}
+
+	addBranch(branch, true)
+	if isEC {
+		if strings.HasPrefix(branch, "firmware-ec-R") {
+			addBranch(strings.Replace(branch, "firmware-ec-R", "firmware-ec-legacy-R", 1), false)
+		} else if strings.HasPrefix(branch, "firmware-ec-legacy-R") {
+			addBranch(strings.Replace(branch, "firmware-ec-legacy-R", "firmware-ec-R", 1), false)
+		}
+	} else if idx := strings.Index(branch, "-target-"); idx != -1 {
+		if lastHyphen := strings.LastIndex(branch, "-"); lastHyphen >= idx+len("-target-") {
+			addBranch(branch[:idx]+branch[lastHyphen:], true)
+		}
+	}
+
+	var allHintBoards []string
+	allHintBoards = appendUniqueString(allHintBoards, prefixBoard)
+	for _, b := range hintBoards {
+		allHintBoards = appendUniqueString(allHintBoards, b)
+	}
+	hasLegacyBaseboard := false
+	for _, b := range allHintBoards {
+		baseboard, ok := legacyECBaseboards[b]
+		if !ok {
+			continue
+		}
+		hasLegacyBaseboard = true
+		if strings.Contains(branch, fmt.Sprintf("firmware-%s-", baseboard)) {
+			addBranch(strings.Replace(branch, fmt.Sprintf("firmware-%s-", baseboard), fmt.Sprintf("firmware-%s-", b), 1), true)
+		}
+		if strings.Contains(branch, fmt.Sprintf("firmware-%s-", b)) {
+			addBranch(strings.Replace(branch, fmt.Sprintf("firmware-%s-", b), fmt.Sprintf("firmware-%s-", baseboard), 1), true)
+		}
+	}
+
+	boardsForBranch := func(br string) []string {
+		var boards []string
+		for _, b := range allHintBoards {
+			boards = appendUniqueString(boards, b)
+		}
+		boards = appendUniqueString(boards, extractBoardFromBranch(br))
+		if isEC && strings.HasPrefix(br, "firmware-ec-") {
+			for _, b := range allHintBoards {
+				if baseboard, ok := legacyECBaseboards[b]; ok {
+					boards = appendUniqueString(boards, baseboard)
+				}
+			}
+		}
+		return boards
+	}
+
+	if isEC && strings.HasPrefix(branch, "firmware-ec-") {
+		for i, b := range boardsForBranch(branch) {
+			for _, br := range branches {
+				if strings.HasPrefix(br.name, "firmware-ec-R") && i > 0 && hasLegacyBaseboard {
+					continue
+				}
+				dir := firmwareImageArchivePrefix + b + "/" + br.name + "/" + shortVer
+				allDirs = appendUniqueString(allDirs, dir)
+				if br.isPrimary {
+					primaryDirs = appendUniqueString(primaryDirs, dir)
+				}
+			}
+		}
+	} else {
+		for _, br := range branches {
+			for _, b := range boardsForBranch(br.name) {
+				dir := firmwareImageArchivePrefix + b + "/" + br.name + "/" + shortVer
+				allDirs = appendUniqueString(allDirs, dir)
+				if br.isPrimary {
+					primaryDirs = appendUniqueString(primaryDirs, dir)
+				}
+			}
+		}
+	}
+
+	if prefixBoard == "" {
+		for _, br := range branches {
+			if strings.Contains(br.name, "-target-") && len(allDirs) > 0 {
+				continue
+			}
+			dir := firmwareImageArchivePrefix + br.name + "/" + shortVer
+			allDirs = appendUniqueString(allDirs, dir)
+			if br.isPrimary {
+				primaryDirs = appendUniqueString(primaryDirs, dir)
+			}
+		}
+	} else if isEC && strings.HasPrefix(branch, "firmware-ec-") {
+		legacyBranch := strings.Replace(branch, "firmware-ec-R", "firmware-ec-legacy-R", 1)
+		allDirs = appendUniqueString(allDirs, firmwareImageArchivePrefix+legacyBranch+"/"+shortVer)
+	}
+
+	return allDirs, primaryDirs
+}
+
 // getAPCandidateURLs returns a list of urls and files to extract. Try them in order.
 func getAPCandidateURLs(ctx context.Context, gsPath, board, model string, buildTargets *fwpb.FirmwareBuildTargetsResponse) ([]imageCandidate, error) {
 	var candidates []imageCandidate
-	// If the url matches versionedDirRe, try the single target tarfile, but don't fallback to the other patterns.
-	m := versionedDirRE.FindStringSubmatch(gsPath)
-	if m != nil {
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("%[1]s/%[2]s/%[4]s.%[3]s.tar.bz2", m[1], m[2], m[3], buildTargets.CorebootName),
-			Filenames: []string{fmt.Sprintf("image-%v.bin", buildTargets.CorebootName), "image.bin"},
-		})
-		capitalCorebootName := titleCase(buildTargets.CorebootName)
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("%[1]s/%[2]s/%[4]s.%[3]s.tbz2", m[1], m[2], m[3], capitalCorebootName),
-			Filenames: []string{fmt.Sprintf("image-%v.bin", buildTargets.CorebootName), "image.bin"},
-		})
+	corebootName := buildTargets.GetCorebootName()
+	apFilenames := []string{fmt.Sprintf("image-%v.bin", corebootName), "image.bin"}
+
+	// If the url matches versionedDirRE, try the single target tarfile, but don't fallback to the other patterns.
+	if m := versionedDirRE.FindStringSubmatch(gsPath); m != nil {
+		if corebootName == "" {
+			return candidates, nil
+		}
+		allDirs, primaryDirs := firmwareArchiveDirCandidates(m[1], m[2], m[3], false, board)
+		for _, dir := range allDirs {
+			candidates = append(candidates, imageCandidate{
+				GSURL:     fmt.Sprintf("%[1]s/%[3]s.%[2]s.tar.bz2", dir, m[3], corebootName),
+				Filenames: apFilenames,
+			})
+		}
+		capitalCorebootName := titleCase(corebootName)
+		for _, dir := range primaryDirs {
+			if !supportsLegacyBCSArchive(dir) {
+				continue
+			}
+			candidates = append(candidates, imageCandidate{
+				GSURL:     fmt.Sprintf("%[1]s/%[3]s.%[2]s.tbz2", dir, m[3], capitalCorebootName),
+				Filenames: apFilenames,
+			})
+		}
 		return candidates, nil
 	}
-	// If the url matches legacyUrlRe, and we have a coreboot name, try the single target tarfile
-	m = legacyURLRE.FindStringSubmatch(gsPath)
-	if m != nil && buildTargets.CorebootName != "" {
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("gs://firmware-image-archive/%[4]s/%[1]s/%[2]s/%[3]s.%[2]s.tar.bz2", m[1], m[2], buildTargets.CorebootName, board),
-			Filenames: []string{fmt.Sprintf("image-%v.bin", buildTargets.CorebootName), "image.bin"},
-		})
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("gs://firmware-image-archive/%[1]s/%[2]s/%[3]s.%[2]s.tar.bz2", m[1], m[2], buildTargets.CorebootName),
-			Filenames: []string{fmt.Sprintf("image-%v.bin", buildTargets.CorebootName), "image.bin"},
-		})
-		capitalCorebootName := titleCase(buildTargets.CorebootName)
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("gs://firmware-image-archive/%[1]s/%[2]s/%[3]s.%[2]s.tbz2", m[1], m[2], capitalCorebootName),
-			Filenames: []string{fmt.Sprintf("image-%v.bin", buildTargets.CorebootName), "image.bin"},
-		})
+	// If the url matches legacyURLWithDirRE/legacyURLRE, and we have a coreboot name, try the single target tarfile.
+	if corebootName != "" {
+		var prefixBoard, branch, ver, urlBoard string
+		if m := legacyURLWithDirRE.FindStringSubmatch(gsPath); m != nil {
+			prefixBoard, branch, ver, urlBoard = m[1], m[2], m[3], m[4]
+		} else if m := legacyURLRE.FindStringSubmatch(gsPath); m != nil {
+			prefixBoard, branch, ver = m[1], m[2], m[3]
+		}
+		if branch != "" {
+			allDirs, primaryDirs := firmwareArchiveDirCandidates(firmwareImageArchivePrefix+branch, ver, ver, false, urlBoard, prefixBoard, board)
+			for _, dir := range allDirs {
+				candidates = append(candidates, imageCandidate{
+					GSURL:     fmt.Sprintf("%[1]s/%[3]s.%[2]s.tar.bz2", dir, ver, corebootName),
+					Filenames: apFilenames,
+				})
+			}
+			capitalCorebootName := titleCase(corebootName)
+			for _, dir := range primaryDirs {
+				if !supportsLegacyBCSArchive(dir) {
+					continue
+				}
+				candidates = append(candidates, imageCandidate{
+					GSURL:     fmt.Sprintf("%[1]s/%[3]s.%[2]s.tbz2", dir, ver, capitalCorebootName),
+					Filenames: apFilenames,
+				})
+			}
+		}
 	}
 	// Then fallback to the giant tarball.
 	var filenames []string
-	if buildTargets.CorebootName != "" {
-		filenames = append(filenames, fmt.Sprintf("image-%v.bin", buildTargets.CorebootName))
+	if corebootName != "" {
+		filenames = append(filenames, fmt.Sprintf("image-%v.bin", corebootName))
 	}
 	if len(model) > 0 {
 		filenames = append(filenames, fmt.Sprintf("image-%v.bin", model))
@@ -533,41 +779,105 @@ func getAPCandidateURLs(ctx context.Context, gsPath, board, model string, buildT
 // getECCandidateURLs returns a list of urls and files to extract. Try them in order.
 func getECCandidateURLs(ctx context.Context, gsPath, board, model string, buildTargets *fwpb.FirmwareBuildTargetsResponse) ([]imageCandidate, error) {
 	var candidates []imageCandidate
-	ecName := buildTargets.LegacyEcName
-	// The "standalone" builders that just build zephyr ECs use a different naming scheme.
-	if strings.Contains(gsPath, "/firmware-ec-R") || strings.Contains(gsPath, "/firmware-zephyr-") {
-		ecName = buildTargets.StandaloneEcName
+
+	if strings.Contains(gsPath, "/firmware-ap-R") {
+		gsPath = strings.Replace(gsPath, "/firmware-ap-R", "/firmware-ec-R", 1)
+	} else if strings.Contains(gsPath, "/firmware-android-R") {
+		gsPath = strings.Replace(gsPath, "/firmware-android-R", "/firmware-ec-R", 1)
 	}
+
+	standaloneECName := buildTargets.GetStandaloneEcName()
+	ecName := buildTargets.GetLegacyEcName()
+	// The "standalone" builders that just build zephyr ECs use a different naming scheme.
+	if strings.Contains(gsPath, "/firmware-ec-R") || strings.Contains(gsPath, "/firmware-R") || strings.Contains(gsPath, "/firmware-zephyr-") {
+		ecName = standaloneECName
+	}
+	ecNameForDir := func(dir string) string {
+		if strings.Contains(dir, "/firmware-ec-R") && standaloneECName != "" {
+			return standaloneECName
+		}
+		return ecName
+	}
+
 	// If the url matches versionedDirRE, try the single target tarfile, but don't fallback to the other patterns.
-	m := versionedDirRE.FindStringSubmatch(gsPath)
-	if m != nil {
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("%[1]s/%[2]s/%[4]s.EC.%[3]s.tar.bz2", m[1], m[2], m[3], ecName),
-			Filenames: []string{"ec.bin"},
-		})
-		capitalECName := titleCase(ecName)
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("%[1]s/%[2]s/%[4]s_EC.%[3]s.tbz2", m[1], m[2], m[3], capitalECName),
-			Filenames: []string{"ec.bin"},
-		})
+	if m := versionedDirRE.FindStringSubmatch(gsPath); m != nil {
+		if ecName == "" && standaloneECName == "" {
+			return candidates, nil
+		}
+		allDirs, primaryDirs := firmwareArchiveDirCandidates(m[1], m[2], m[3], true, board)
+		for _, dir := range allDirs {
+			name := ecNameForDir(dir)
+			if name == "" {
+				continue
+			}
+			candidates = append(candidates, imageCandidate{
+				GSURL:     fmt.Sprintf("%[1]s/%[3]s.EC.%[2]s.tar.bz2", dir, m[3], name),
+				Filenames: []string{"ec.bin"},
+			})
+		}
+		for _, dir := range primaryDirs {
+			if !supportsLegacyBCSArchive(dir) {
+				continue
+			}
+			name := ecNameForDir(dir)
+			if name == "" {
+				continue
+			}
+			candidates = append(candidates, imageCandidate{
+				GSURL:     fmt.Sprintf("%[1]s/%[3]s_EC.%[2]s.tbz2", dir, m[3], titleCase(name)),
+				Filenames: []string{"ec.bin"},
+			})
+		}
+		// Some old builds have no version.
+		for _, dir := range primaryDirs {
+			if !supportsUnversionedECArchive(dir) {
+				continue
+			}
+			name := ecNameForDir(dir)
+			if name == "" {
+				continue
+			}
+			candidates = append(candidates, imageCandidate{
+				GSURL:     fmt.Sprintf("%[1]s/%[2]s.EC.tar.bz2", dir, name),
+				Filenames: []string{"ec.bin"},
+			})
+		}
 		return candidates, nil
 	}
-	// If the url matches legacyURLRE, and we have a legacy ec name, try the single target tarfile
-	m = legacyURLRE.FindStringSubmatch(gsPath)
-	if m != nil && buildTargets.LegacyEcName != "" {
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("gs://firmware-image-archive/%[4]s/%[1]s/%[2]s/%[3]s.EC.%[2]s.tar.bz2", m[1], m[2], ecName, board),
-			Filenames: []string{"ec.bin"},
-		})
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("gs://firmware-image-archive/%[1]s/%[2]s/%[3]s.EC.%[2]s.tar.bz2", m[1], m[2], ecName),
-			Filenames: []string{"ec.bin"},
-		})
-		capitalECName := titleCase(ecName)
-		candidates = append(candidates, imageCandidate{
-			GSURL:     fmt.Sprintf("gs://firmware-image-archive/%[1]s/%[2]s/%[3]s_EC.%[2]s.tbz2", m[1], m[2], capitalECName),
-			Filenames: []string{"ec.bin"},
-		})
+	// If the url matches legacyURLWithDirRE/legacyURLRE, and we have an EC name, try the single target tarfile.
+	if ecName != "" || standaloneECName != "" {
+		var prefixBoard, branch, ver, urlBoard string
+		if m := legacyURLWithDirRE.FindStringSubmatch(gsPath); m != nil {
+			prefixBoard, branch, ver, urlBoard = m[1], m[2], m[3], m[4]
+		} else if m := legacyURLRE.FindStringSubmatch(gsPath); m != nil {
+			prefixBoard, branch, ver = m[1], m[2], m[3]
+		}
+		if branch != "" {
+			allDirs, primaryDirs := firmwareArchiveDirCandidates(firmwareImageArchivePrefix+branch, ver, ver, true, urlBoard, prefixBoard, board)
+			for _, dir := range allDirs {
+				name := ecNameForDir(dir)
+				if name == "" {
+					continue
+				}
+				candidates = append(candidates, imageCandidate{
+					GSURL:     fmt.Sprintf("%[1]s/%[3]s.EC.%[2]s.tar.bz2", dir, ver, name),
+					Filenames: []string{"ec.bin"},
+				})
+			}
+			for _, dir := range primaryDirs {
+				if !supportsLegacyBCSArchive(dir) {
+					continue
+				}
+				name := ecNameForDir(dir)
+				if name == "" {
+					continue
+				}
+				candidates = append(candidates, imageCandidate{
+					GSURL:     fmt.Sprintf("%[1]s/%[3]s_EC.%[2]s.tbz2", dir, ver, titleCase(name)),
+					Filenames: []string{"ec.bin"},
+				})
+			}
+		}
 	}
 	// Then fallback to the giant tarball.
 	var filenames []string
@@ -649,6 +959,8 @@ func stageFile(ctx context.Context, gsPath string, devserverURL *url.URL, cl *ht
 	return true, nil
 }
 
+var extractRetryDelay = time.Second
+
 // extractFile calls the cache server to extract a file to the DUT, and retries on 5xx http errors.
 // Returns false, nil on 404 errors. Returns an error on all other errors.
 func extractFile(ctx context.Context, destPath, filename, gsPath string, devserverURL *url.URL, cl *http.Client) (bool, error) {
@@ -660,44 +972,69 @@ func extractFile(ctx context.Context, destPath, filename, gsPath string, devserv
 	var lastError error
 	lastError = errors.New("this will never happen")
 	for i := 0; i < 5; i++ {
-		httpReq, err := http.NewRequestWithContext(ctx, "GET", url.String(), nil)
-		if err != nil {
-			return false, errors.Wrapf(err, "failed to extract file at %q", url.String())
-		}
-		res, err := cl.Do(httpReq)
-		if err != nil {
-			return false, errors.Wrapf(err, "failed to extract file at %q", url.String())
-		}
-		defer res.Body.Close()
-		if res.StatusCode == http.StatusNotFound {
-			body, _ := io.ReadAll(res.Body)
-			testing.ContextLogf(ctx, "not found at %q: %v %s", url.String(), res.StatusCode, html.UnescapeString(string(body)))
-			return false, nil
-		}
-		if res.StatusCode > 500 && res.StatusCode < 600 {
-			body, _ := io.ReadAll(res.Body)
-			lastError = errors.Errorf("failed to extract file at %q: %v %s", url.String(), res.StatusCode, html.UnescapeString(string(body)))
+		ok, retryable, err := func() (ok, retryable bool, retErr error) {
+			httpReq, err := http.NewRequestWithContext(ctx, "GET", url.String(), nil)
+			if err != nil {
+				return false, false, errors.Wrapf(err, "failed to extract file at %q", url.String())
+			}
+			res, err := cl.Do(httpReq)
+			if err != nil {
+				return false, false, errors.Wrapf(err, "failed to extract file at %q", url.String())
+			}
+			defer res.Body.Close()
+			if res.StatusCode == http.StatusNotFound {
+				body, _ := io.ReadAll(res.Body)
+				testing.ContextLogf(ctx, "not found at %q: %v %s", url.String(), res.StatusCode, html.UnescapeString(string(body)))
+				return false, false, nil
+			}
+			if res.StatusCode >= 500 && res.StatusCode < 600 {
+				body, _ := io.ReadAll(res.Body)
+				return false, true, errors.Errorf("failed to extract file at %q: %v %s", url.String(), res.StatusCode, html.UnescapeString(string(body)))
+			}
+			if res.StatusCode != http.StatusOK {
+				body, _ := io.ReadAll(res.Body)
+				return false, false, errors.Errorf("failed to extract file at %q: %v %s", url.String(), res.StatusCode, html.UnescapeString(string(body)))
+			}
+			outFile, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0644)
+			if err != nil {
+				return false, false, errors.Wrapf(err, "open %q", destPath)
+			}
+			defer func() {
+				if closeErr := outFile.Close(); closeErr != nil {
+					retErr = errors.Join(retErr, errors.Wrapf(closeErr, "close %q", destPath))
+				}
+				if retErr != nil {
+					_ = os.Remove(destPath)
+					ok = false
+				}
+			}()
+
+			if _, err := io.Copy(outFile, res.Body); err != nil {
+				return false, false, errors.Wrapf(err, "extract %q", filename)
+			}
+			return true, false, nil
+		}()
+		if retryable {
+			lastError = err
 			testing.ContextLog(ctx, "Retryable error: ", lastError)
+			if i < 4 && extractRetryDelay > 0 {
+				timer := time.NewTimer(extractRetryDelay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return false, ctx.Err()
+				case <-timer.C:
+				}
+			}
 			continue
 		}
-		if res.StatusCode != http.StatusOK {
-			body, _ := io.ReadAll(res.Body)
-			return false, errors.Errorf("failed to extract file at %q: %v %s", url.String(), res.StatusCode, html.UnescapeString(string(body)))
-		}
-		outFile, err := os.OpenFile(destPath, os.O_WRONLY|os.O_CREATE, 0644)
 		if err != nil {
-			return false, errors.Wrapf(err, "open %q", destPath)
+			return false, err
 		}
-		defer outFile.Close()
-
-		_, err = io.Copy(outFile, res.Body)
-		if err != nil {
-			return false, errors.Wrapf(err, "extract %q", filename)
+		if ok {
+			testing.ContextLog(ctx, "Success: ", destPath)
 		}
-
-		testing.ContextLog(ctx, "Success: ", destPath)
-
-		return true, nil
+		return ok, nil
 	}
 	return false, lastError
 }
