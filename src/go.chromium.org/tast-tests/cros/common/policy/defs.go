@@ -4798,72 +4798,6 @@ func (p *DefaultSearchProviderImageURL) Equal(iface interface{}) bool {
 }
 
 // ****************************************************************************
-// 230. DefaultSearchProviderSearchURLPostParams
-// This policy can be modified without rebooting.
-// ****************************************************************************
-type DefaultSearchProviderSearchURLPostParams struct {
-	Stat Status
-	Val  string
-}
-
-func (p *DefaultSearchProviderSearchURLPostParams) Name() string {
-	return "DefaultSearchProviderSearchURLPostParams"
-}
-func (p *DefaultSearchProviderSearchURLPostParams) Scope() Scope          { return ScopeUser }
-func (p *DefaultSearchProviderSearchURLPostParams) Status() Status        { return p.Stat }
-func (p *DefaultSearchProviderSearchURLPostParams) UntypedV() interface{} { return p.Val }
-func (p *DefaultSearchProviderSearchURLPostParams) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v string
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as string", m)
-	}
-	return v, nil
-}
-func (p *DefaultSearchProviderSearchURLPostParams) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *DefaultSearchProviderSearchURLPostParams) Equal(iface interface{}) bool {
-	v, ok := iface.(string)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
-// 231. DefaultSearchProviderSuggestURLPostParams
-// This policy can be modified without rebooting.
-// ****************************************************************************
-type DefaultSearchProviderSuggestURLPostParams struct {
-	Stat Status
-	Val  string
-}
-
-func (p *DefaultSearchProviderSuggestURLPostParams) Name() string {
-	return "DefaultSearchProviderSuggestURLPostParams"
-}
-func (p *DefaultSearchProviderSuggestURLPostParams) Scope() Scope          { return ScopeUser }
-func (p *DefaultSearchProviderSuggestURLPostParams) Status() Status        { return p.Stat }
-func (p *DefaultSearchProviderSuggestURLPostParams) UntypedV() interface{} { return p.Val }
-func (p *DefaultSearchProviderSuggestURLPostParams) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v string
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as string", m)
-	}
-	return v, nil
-}
-func (p *DefaultSearchProviderSuggestURLPostParams) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *DefaultSearchProviderSuggestURLPostParams) Equal(iface interface{}) bool {
-	v, ok := iface.(string)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
 // 233. DefaultSearchProviderImageURLPostParams
 // This policy can be modified without rebooting.
 // ****************************************************************************
@@ -10111,37 +10045,6 @@ func (p *DeviceDisplayResolution) Equal(iface interface{}) bool {
 }
 
 // ****************************************************************************
-// 503. PluginVmAllowed
-// This policy can be modified without rebooting.
-// ****************************************************************************
-type PluginVmAllowed struct {
-	Stat Status
-	Val  bool
-}
-
-func (p *PluginVmAllowed) Name() string          { return "PluginVmAllowed" }
-func (p *PluginVmAllowed) Scope() Scope          { return ScopeDevice }
-func (p *PluginVmAllowed) Status() Status        { return p.Stat }
-func (p *PluginVmAllowed) UntypedV() interface{} { return p.Val }
-func (p *PluginVmAllowed) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v bool
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as bool", m)
-	}
-	return v, nil
-}
-func (p *PluginVmAllowed) SetProto(m *protoreflect.Message) {
-	SetDeviceProto(m, "plugin_vm_allowed", "plugin_vm_allowed", p.Val)
-}
-func (p *PluginVmAllowed) Equal(iface interface{}) bool {
-	v, ok := iface.(bool)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
 // 506. PrintingSendUsernameAndFilenameEnabled
 // This policy can be modified without rebooting.
 // ****************************************************************************
@@ -14296,37 +14199,6 @@ func (p *OnBulkDataEntryEnterpriseConnector) Equal(iface interface{}) bool {
 }
 
 // ****************************************************************************
-// 698. PluginVmUserId
-// This policy can be modified without rebooting.
-// ****************************************************************************
-type PluginVmUserId struct {
-	Stat Status
-	Val  string
-}
-
-func (p *PluginVmUserId) Name() string          { return "PluginVmUserId" }
-func (p *PluginVmUserId) Scope() Scope          { return ScopeUser }
-func (p *PluginVmUserId) Status() Status        { return p.Stat }
-func (p *PluginVmUserId) UntypedV() interface{} { return p.Val }
-func (p *PluginVmUserId) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v string
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as string", m)
-	}
-	return v, nil
-}
-func (p *PluginVmUserId) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *PluginVmUserId) Equal(iface interface{}) bool {
-	v, ok := iface.(string)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
 // 699. OnSecurityEventEnterpriseConnector
 // This policy can be modified without rebooting.
 // ****************************************************************************
@@ -14495,37 +14367,6 @@ func (p *AccessibilityImageLabelsEnabled) Equal(iface interface{}) bool {
 }
 
 // ****************************************************************************
-// 705. UserPluginVmAllowed
-// This policy can be modified without rebooting.
-// ****************************************************************************
-type UserPluginVmAllowed struct {
-	Stat Status
-	Val  bool
-}
-
-func (p *UserPluginVmAllowed) Name() string          { return "UserPluginVmAllowed" }
-func (p *UserPluginVmAllowed) Scope() Scope          { return ScopeUser }
-func (p *UserPluginVmAllowed) Status() Status        { return p.Stat }
-func (p *UserPluginVmAllowed) UntypedV() interface{} { return p.Val }
-func (p *UserPluginVmAllowed) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v bool
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as bool", m)
-	}
-	return v, nil
-}
-func (p *UserPluginVmAllowed) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *UserPluginVmAllowed) Equal(iface interface{}) bool {
-	v, ok := iface.(bool)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
 // 707. AutoOpenAllowedForURLs
 // This policy can be modified without rebooting.
 // ****************************************************************************
@@ -14674,37 +14515,6 @@ func (p *EnableExperimentalPolicies) SetProto(m *protoreflect.Message) {
 }
 func (p *EnableExperimentalPolicies) Equal(iface interface{}) bool {
 	v, ok := iface.([]string)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
-// 712. PluginVmDataCollectionAllowed
-// This policy can be modified without rebooting.
-// ****************************************************************************
-type PluginVmDataCollectionAllowed struct {
-	Stat Status
-	Val  bool
-}
-
-func (p *PluginVmDataCollectionAllowed) Name() string          { return "PluginVmDataCollectionAllowed" }
-func (p *PluginVmDataCollectionAllowed) Scope() Scope          { return ScopeUser }
-func (p *PluginVmDataCollectionAllowed) Status() Status        { return p.Stat }
-func (p *PluginVmDataCollectionAllowed) UntypedV() interface{} { return p.Val }
-func (p *PluginVmDataCollectionAllowed) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v bool
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as bool", m)
-	}
-	return v, nil
-}
-func (p *PluginVmDataCollectionAllowed) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *PluginVmDataCollectionAllowed) Equal(iface interface{}) bool {
-	v, ok := iface.(bool)
 	if !ok {
 		return ok
 	}
@@ -15028,38 +14838,6 @@ func (p *ManagedGuestSessionPrivacyWarningsEnabled) SetProto(m *protoreflect.Mes
 	SetDeviceProto(m, "managed_guest_session_privacy_warnings", "enabled", p.Val)
 }
 func (p *ManagedGuestSessionPrivacyWarningsEnabled) Equal(iface interface{}) bool {
-	v, ok := iface.(bool)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
-// 726. SuggestedContentEnabled
-// This policy has a default value of False.
-// This policy can be modified without rebooting.
-// ****************************************************************************
-type SuggestedContentEnabled struct {
-	Stat Status
-	Val  bool
-}
-
-func (p *SuggestedContentEnabled) Name() string          { return "SuggestedContentEnabled" }
-func (p *SuggestedContentEnabled) Scope() Scope          { return ScopeUser }
-func (p *SuggestedContentEnabled) Status() Status        { return p.Stat }
-func (p *SuggestedContentEnabled) UntypedV() interface{} { return p.Val }
-func (p *SuggestedContentEnabled) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v bool
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as bool", m)
-	}
-	return v, nil
-}
-func (p *SuggestedContentEnabled) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *SuggestedContentEnabled) Equal(iface interface{}) bool {
 	v, ok := iface.(bool)
 	if !ok {
 		return ok
@@ -22970,37 +22748,6 @@ func (p *ShowTouchpadScrollScreenEnabled) Equal(iface interface{}) bool {
 }
 
 // ****************************************************************************
-// 1081. DeviceSystemAecEnabled
-// This is a future policy, it is not present in stable builds.
-// ****************************************************************************
-type DeviceSystemAecEnabled struct {
-	Stat Status
-	Val  bool
-}
-
-func (p *DeviceSystemAecEnabled) Name() string          { return "DeviceSystemAecEnabled" }
-func (p *DeviceSystemAecEnabled) Scope() Scope          { return ScopeDevice }
-func (p *DeviceSystemAecEnabled) Status() Status        { return p.Stat }
-func (p *DeviceSystemAecEnabled) UntypedV() interface{} { return p.Val }
-func (p *DeviceSystemAecEnabled) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v bool
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as bool", m)
-	}
-	return v, nil
-}
-func (p *DeviceSystemAecEnabled) SetProto(m *protoreflect.Message) {
-	SetDeviceProto(m, "device_system_aec_enabled", "device_system_aec_enabled", p.Val)
-}
-func (p *DeviceSystemAecEnabled) Equal(iface interface{}) bool {
-	v, ok := iface.(bool)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
 // 1082. HttpAllowlist
 // This policy can be modified without rebooting.
 // ****************************************************************************
@@ -23349,38 +23096,6 @@ func (p *EssentialSearchEnabled) SetProto(m *protoreflect.Message) {
 }
 func (p *EssentialSearchEnabled) Equal(iface interface{}) bool {
 	v, ok := iface.(bool)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
-// 1101. LegacyTechReportAllowlist
-// This policy can be modified without rebooting.
-// This is a future policy, it is not present in stable builds.
-// ****************************************************************************
-type LegacyTechReportAllowlist struct {
-	Stat Status
-	Val  []string
-}
-
-func (p *LegacyTechReportAllowlist) Name() string          { return "LegacyTechReportAllowlist" }
-func (p *LegacyTechReportAllowlist) Scope() Scope          { return ScopeUser }
-func (p *LegacyTechReportAllowlist) Status() Status        { return p.Stat }
-func (p *LegacyTechReportAllowlist) UntypedV() interface{} { return p.Val }
-func (p *LegacyTechReportAllowlist) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v []string
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as []string", m)
-	}
-	return v, nil
-}
-func (p *LegacyTechReportAllowlist) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *LegacyTechReportAllowlist) Equal(iface interface{}) bool {
-	v, ok := iface.([]string)
 	if !ok {
 		return ok
 	}
@@ -26722,39 +26437,6 @@ func (p *ContextualGoogleIntegrationsConfiguration) Equal(iface interface{}) boo
 }
 
 // ****************************************************************************
-// 1256. PdfViewerOutOfProcessIframeEnabled
-// This is a future policy, it is not present in stable builds.
-// ****************************************************************************
-type PdfViewerOutOfProcessIframeEnabled struct {
-	Stat Status
-	Val  bool
-}
-
-func (p *PdfViewerOutOfProcessIframeEnabled) Name() string {
-	return "PdfViewerOutOfProcessIframeEnabled"
-}
-func (p *PdfViewerOutOfProcessIframeEnabled) Scope() Scope          { return ScopeUser }
-func (p *PdfViewerOutOfProcessIframeEnabled) Status() Status        { return p.Stat }
-func (p *PdfViewerOutOfProcessIframeEnabled) UntypedV() interface{} { return p.Val }
-func (p *PdfViewerOutOfProcessIframeEnabled) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v bool
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as bool", m)
-	}
-	return v, nil
-}
-func (p *PdfViewerOutOfProcessIframeEnabled) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *PdfViewerOutOfProcessIframeEnabled) Equal(iface interface{}) bool {
-	v, ok := iface.(bool)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
 // 1257. LockScreenAutoStartOnlineReauth
 // This policy can be modified without rebooting.
 // ****************************************************************************
@@ -27096,37 +26778,6 @@ func (p *LensOnGalleryEnabled) SetProto(m *protoreflect.Message) {
 }
 func (p *LensOnGalleryEnabled) Equal(iface interface{}) bool {
 	v, ok := iface.(bool)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
-// 1275. HistorySearchSettings
-// This policy can be modified without rebooting.
-// ****************************************************************************
-type HistorySearchSettings struct {
-	Stat Status
-	Val  int
-}
-
-func (p *HistorySearchSettings) Name() string          { return "HistorySearchSettings" }
-func (p *HistorySearchSettings) Scope() Scope          { return ScopeUser }
-func (p *HistorySearchSettings) Status() Status        { return p.Stat }
-func (p *HistorySearchSettings) UntypedV() interface{} { return p.Val }
-func (p *HistorySearchSettings) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v int
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as int", m)
-	}
-	return v, nil
-}
-func (p *HistorySearchSettings) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *HistorySearchSettings) Equal(iface interface{}) bool {
-	v, ok := iface.(int)
 	if !ok {
 		return ok
 	}
@@ -31870,41 +31521,6 @@ func (p *RestrictBackgroundFetchFromServiceWorkerEnabled) Equal(iface interface{
 }
 
 // ****************************************************************************
-// 1457. GeminiEnterpriseSettings
-// This is a future policy, it is not present in stable builds.
-// ****************************************************************************
-type GeminiEnterpriseSettings struct {
-	Stat Status
-	Val  *GeminiEnterpriseSettingsValue
-}
-
-type GeminiEnterpriseSettingsValue struct {
-	Url string `json:"url"`
-}
-
-func (p *GeminiEnterpriseSettings) Name() string          { return "GeminiEnterpriseSettings" }
-func (p *GeminiEnterpriseSettings) Scope() Scope          { return ScopeUser }
-func (p *GeminiEnterpriseSettings) Status() Status        { return p.Stat }
-func (p *GeminiEnterpriseSettings) UntypedV() interface{} { return p.Val }
-func (p *GeminiEnterpriseSettings) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v *GeminiEnterpriseSettingsValue
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as *GeminiEnterpriseSettingsValue", m)
-	}
-	return v, nil
-}
-func (p *GeminiEnterpriseSettings) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *GeminiEnterpriseSettings) Equal(iface interface{}) bool {
-	v, ok := iface.(*GeminiEnterpriseSettingsValue)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
 // 1458. RestrictYouTubeCookiesDeletion
 // This policy can be modified without rebooting.
 // ****************************************************************************
@@ -32308,7 +31924,6 @@ func (p *BackForwardCacheForWebSocketsAllowed) Equal(iface interface{}) bool {
 // ****************************************************************************
 // 1473. GeminiChromeFileUploadSettings
 // This policy can be modified without rebooting.
-// This is a future policy, it is not present in stable builds.
 // ****************************************************************************
 type GeminiChromeFileUploadSettings struct {
 	Stat Status
@@ -32380,12 +31995,12 @@ type OnNetworkRequestEnterpriseConnector struct {
 
 type OnNetworkRequestEnterpriseConnectorValue struct {
 	Audit *OnNetworkRequestEnterpriseConnectorValueAudit `json:"audit"`
+	Tags  []string                                       `json:"tags,omitempty"`
 }
 
 type OnNetworkRequestEnterpriseConnectorValueAudit struct {
 	RequestDomain []string `json:"request_domain,omitempty"`
 	TabDomain     []string `json:"tab_domain,omitempty"`
-	Tags          []string `json:"tags,omitempty"`
 }
 
 func (p *OnNetworkRequestEnterpriseConnector) Name() string {
@@ -32415,7 +32030,6 @@ func (p *OnNetworkRequestEnterpriseConnector) Equal(iface interface{}) bool {
 // ****************************************************************************
 // 1477. OnDataCopiedEnterpriseConnector
 // This policy can be modified without rebooting.
-// This is a future policy, it is not present in stable builds.
 // ****************************************************************************
 type OnDataCopiedEnterpriseConnector struct {
 	Stat Status
@@ -32630,7 +32244,6 @@ func (p *ShowInputOptionsInShelfEnabled) Equal(iface interface{}) bool {
 // ****************************************************************************
 // 1486. AdminInstalledChromeAppsForceAllowed
 // This policy can be modified without rebooting.
-// This is a future policy, it is not present in stable builds.
 // ****************************************************************************
 type AdminInstalledChromeAppsForceAllowed struct {
 	Stat Status
@@ -32695,7 +32308,6 @@ func (p *DeviceMaxUserProfiles) Equal(iface interface{}) bool {
 // ****************************************************************************
 // 1488. AutoLaunchAndroidApps
 // This policy can be modified without rebooting.
-// This is a future policy, it is not present in stable builds.
 // ****************************************************************************
 type AutoLaunchAndroidApps struct {
 	Stat Status
@@ -32789,44 +32401,6 @@ func (p *ClipboardHistoryEnabled) Equal(iface interface{}) bool {
 }
 
 // ****************************************************************************
-// 1495. ManagedClientCertificateForUserConfig
-// This policy can be modified without rebooting.
-// This is a future policy, it is not present in stable builds.
-// ****************************************************************************
-type ManagedClientCertificateForUserConfig struct {
-	Stat Status
-	Val  *ManagedClientCertificateForUserConfigValue
-}
-
-type ManagedClientCertificateForUserConfigValue struct {
-	CommonNameSource string `json:"common_name_source"`
-}
-
-func (p *ManagedClientCertificateForUserConfig) Name() string {
-	return "ManagedClientCertificateForUserConfig"
-}
-func (p *ManagedClientCertificateForUserConfig) Scope() Scope          { return ScopeUser }
-func (p *ManagedClientCertificateForUserConfig) Status() Status        { return p.Stat }
-func (p *ManagedClientCertificateForUserConfig) UntypedV() interface{} { return p.Val }
-func (p *ManagedClientCertificateForUserConfig) UnmarshalAs(m json.RawMessage) (interface{}, error) {
-	var v *ManagedClientCertificateForUserConfigValue
-	if err := json.Unmarshal(m, &v); err != nil {
-		return nil, errors.Wrapf(err, "could not read %s as *ManagedClientCertificateForUserConfigValue", m)
-	}
-	return v, nil
-}
-func (p *ManagedClientCertificateForUserConfig) SetProto(m *protoreflect.Message) {
-	SetUserProto(m, p.Name(), p.Val)
-}
-func (p *ManagedClientCertificateForUserConfig) Equal(iface interface{}) bool {
-	v, ok := iface.(*ManagedClientCertificateForUserConfigValue)
-	if !ok {
-		return ok
-	}
-	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
-}
-
-// ****************************************************************************
 // 1496. GeminiEnterpriseUrl
 // This is a future policy, it is not present in stable builds.
 // ****************************************************************************
@@ -32851,6 +32425,133 @@ func (p *GeminiEnterpriseUrl) SetProto(m *protoreflect.Message) {
 }
 func (p *GeminiEnterpriseUrl) Equal(iface interface{}) bool {
 	v, ok := iface.(string)
+	if !ok {
+		return ok
+	}
+	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
+}
+
+// ****************************************************************************
+// 1497. IsolatedModeUserInstalledExtensionsSettings
+// This policy can be modified without rebooting.
+// This is a future policy, it is not present in stable builds.
+// ****************************************************************************
+type IsolatedModeUserInstalledExtensionsSettings struct {
+	Stat Status
+	Val  int
+}
+
+func (p *IsolatedModeUserInstalledExtensionsSettings) Name() string {
+	return "IsolatedModeUserInstalledExtensionsSettings"
+}
+func (p *IsolatedModeUserInstalledExtensionsSettings) Scope() Scope          { return ScopeUser }
+func (p *IsolatedModeUserInstalledExtensionsSettings) Status() Status        { return p.Stat }
+func (p *IsolatedModeUserInstalledExtensionsSettings) UntypedV() interface{} { return p.Val }
+func (p *IsolatedModeUserInstalledExtensionsSettings) UnmarshalAs(m json.RawMessage) (interface{}, error) {
+	var v int
+	if err := json.Unmarshal(m, &v); err != nil {
+		return nil, errors.Wrapf(err, "could not read %s as int", m)
+	}
+	return v, nil
+}
+func (p *IsolatedModeUserInstalledExtensionsSettings) SetProto(m *protoreflect.Message) {
+	SetUserProto(m, p.Name(), p.Val)
+}
+func (p *IsolatedModeUserInstalledExtensionsSettings) Equal(iface interface{}) bool {
+	v, ok := iface.(int)
+	if !ok {
+		return ok
+	}
+	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
+}
+
+// ****************************************************************************
+// 1500. IsolatedModeForceInstalledExtensionsSettings
+// This policy can be modified without rebooting.
+// This is a future policy, it is not present in stable builds.
+// ****************************************************************************
+type IsolatedModeForceInstalledExtensionsSettings struct {
+	Stat Status
+	Val  int
+}
+
+func (p *IsolatedModeForceInstalledExtensionsSettings) Name() string {
+	return "IsolatedModeForceInstalledExtensionsSettings"
+}
+func (p *IsolatedModeForceInstalledExtensionsSettings) Scope() Scope          { return ScopeUser }
+func (p *IsolatedModeForceInstalledExtensionsSettings) Status() Status        { return p.Stat }
+func (p *IsolatedModeForceInstalledExtensionsSettings) UntypedV() interface{} { return p.Val }
+func (p *IsolatedModeForceInstalledExtensionsSettings) UnmarshalAs(m json.RawMessage) (interface{}, error) {
+	var v int
+	if err := json.Unmarshal(m, &v); err != nil {
+		return nil, errors.Wrapf(err, "could not read %s as int", m)
+	}
+	return v, nil
+}
+func (p *IsolatedModeForceInstalledExtensionsSettings) SetProto(m *protoreflect.Message) {
+	SetUserProto(m, p.Name(), p.Val)
+}
+func (p *IsolatedModeForceInstalledExtensionsSettings) Equal(iface interface{}) bool {
+	v, ok := iface.(int)
+	if !ok {
+		return ok
+	}
+	return cmp.Equal(p.Val, v, cmpopts.EquateEmpty())
+}
+
+// ****************************************************************************
+// 1501. DeviceSystemNetworkRequestsAutoSelectCertificateForUrls
+// This policy can be modified without rebooting.
+// ****************************************************************************
+type DeviceSystemNetworkRequestsAutoSelectCertificateForUrls struct {
+	Stat Status
+	Val  []*DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValue
+}
+
+type DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValue struct {
+	Filter  *DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValueFilter `json:"filter"`
+	Pattern string                                                              `json:"pattern"`
+}
+
+type DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValueFilter struct {
+	ISSUER  *DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValueFilterISSUER  `json:"ISSUER"`
+	SUBJECT *DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValueFilterSUBJECT `json:"SUBJECT"`
+}
+
+type DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValueFilterISSUER struct {
+	CN string `json:"CN"`
+	L  string `json:"L"`
+	O  string `json:"O"`
+	OU string `json:"OU"`
+}
+
+type DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValueFilterSUBJECT struct {
+	CN string `json:"CN"`
+	L  string `json:"L"`
+	O  string `json:"O"`
+	OU string `json:"OU"`
+}
+
+func (p *DeviceSystemNetworkRequestsAutoSelectCertificateForUrls) Name() string {
+	return "DeviceSystemNetworkRequestsAutoSelectCertificateForUrls"
+}
+func (p *DeviceSystemNetworkRequestsAutoSelectCertificateForUrls) Scope() Scope   { return ScopeDevice }
+func (p *DeviceSystemNetworkRequestsAutoSelectCertificateForUrls) Status() Status { return p.Stat }
+func (p *DeviceSystemNetworkRequestsAutoSelectCertificateForUrls) UntypedV() interface{} {
+	return p.Val
+}
+func (p *DeviceSystemNetworkRequestsAutoSelectCertificateForUrls) UnmarshalAs(m json.RawMessage) (interface{}, error) {
+	var v []*DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValue
+	if err := json.Unmarshal(m, &v); err != nil {
+		return nil, errors.Wrapf(err, "could not read %s as []*DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValue", m)
+	}
+	return v, nil
+}
+func (p *DeviceSystemNetworkRequestsAutoSelectCertificateForUrls) SetProto(m *protoreflect.Message) {
+	SetDeviceProto(m, "DeviceSystemNetworkRequestsAutoSelectCertificateForUrls", "value", p.Val)
+}
+func (p *DeviceSystemNetworkRequestsAutoSelectCertificateForUrls) Equal(iface interface{}) bool {
+	v, ok := iface.([]*DeviceSystemNetworkRequestsAutoSelectCertificateForUrlsValue)
 	if !ok {
 		return ok
 	}
@@ -33166,10 +32867,6 @@ func newByName(name string) (Policy, error) {
 		return &MaxInvalidationFetchDelay{}, nil
 	case "DefaultSearchProviderImageURL":
 		return &DefaultSearchProviderImageURL{}, nil
-	case "DefaultSearchProviderSearchURLPostParams":
-		return &DefaultSearchProviderSearchURLPostParams{}, nil
-	case "DefaultSearchProviderSuggestURLPostParams":
-		return &DefaultSearchProviderSuggestURLPostParams{}, nil
 	case "DefaultSearchProviderImageURLPostParams":
 		return &DefaultSearchProviderImageURLPostParams{}, nil
 	case "RequireOnlineRevocationChecksForLocalAnchors":
@@ -33492,8 +33189,6 @@ func newByName(name string) (Policy, error) {
 		return &DeviceWiFiFastTransitionEnabled{}, nil
 	case "DeviceDisplayResolution":
 		return &DeviceDisplayResolution{}, nil
-	case "PluginVmAllowed":
-		return &PluginVmAllowed{}, nil
 	case "PrintingSendUsernameAndFilenameEnabled":
 		return &PrintingSendUsernameAndFilenameEnabled{}, nil
 	case "ParentAccessCodeConfig":
@@ -33738,8 +33433,6 @@ func newByName(name string) (Policy, error) {
 		return &OnFileDownloadedEnterpriseConnector{}, nil
 	case "OnBulkDataEntryEnterpriseConnector":
 		return &OnBulkDataEntryEnterpriseConnector{}, nil
-	case "PluginVmUserId":
-		return &PluginVmUserId{}, nil
 	case "OnSecurityEventEnterpriseConnector":
 		return &OnSecurityEventEnterpriseConnector{}, nil
 	case "AutoOpenFileTypes":
@@ -33750,8 +33443,6 @@ func newByName(name string) (Policy, error) {
 		return &ReportDeviceAppInfo{}, nil
 	case "AccessibilityImageLabelsEnabled":
 		return &AccessibilityImageLabelsEnabled{}, nil
-	case "UserPluginVmAllowed":
-		return &UserPluginVmAllowed{}, nil
 	case "AutoOpenAllowedForURLs":
 		return &AutoOpenAllowedForURLs{}, nil
 	case "ReportDeviceBluetoothInfo":
@@ -33762,8 +33453,6 @@ func newByName(name string) (Policy, error) {
 		return &ReportDeviceVpdInfo{}, nil
 	case "EnableExperimentalPolicies":
 		return &EnableExperimentalPolicies{}, nil
-	case "PluginVmDataCollectionAllowed":
-		return &PluginVmDataCollectionAllowed{}, nil
 	case "IntensiveWakeUpThrottlingEnabled":
 		return &IntensiveWakeUpThrottlingEnabled{}, nil
 	case "DeviceMinimumVersionAueMessage":
@@ -33784,8 +33473,6 @@ func newByName(name string) (Policy, error) {
 		return &EmojiSuggestionEnabled{}, nil
 	case "ManagedGuestSessionPrivacyWarningsEnabled":
 		return &ManagedGuestSessionPrivacyWarningsEnabled{}, nil
-	case "SuggestedContentEnabled":
-		return &SuggestedContentEnabled{}, nil
 	case "EnterpriseRealTimeUrlCheckMode":
 		return &EnterpriseRealTimeUrlCheckMode{}, nil
 	case "DeviceExternalPrintServers":
@@ -34274,8 +33961,6 @@ func newByName(name string) (Policy, error) {
 		return &WebRtcTextLogCollectionAllowed{}, nil
 	case "ShowTouchpadScrollScreenEnabled":
 		return &ShowTouchpadScrollScreenEnabled{}, nil
-	case "DeviceSystemAecEnabled":
-		return &DeviceSystemAecEnabled{}, nil
 	case "HttpAllowlist":
 		return &HttpAllowlist{}, nil
 	case "HttpsUpgradesEnabled":
@@ -34298,8 +33983,6 @@ func newByName(name string) (Policy, error) {
 		return &ShowDisplaySizeScreenEnabled{}, nil
 	case "EssentialSearchEnabled":
 		return &EssentialSearchEnabled{}, nil
-	case "LegacyTechReportAllowlist":
-		return &LegacyTechReportAllowlist{}, nil
 	case "ReportAppInventory":
 		return &ReportAppInventory{}, nil
 	case "ReportAppUsage":
@@ -34502,8 +34185,6 @@ func newByName(name string) (Policy, error) {
 		return &ContextualGoogleIntegrationsEnabled{}, nil
 	case "ContextualGoogleIntegrationsConfiguration":
 		return &ContextualGoogleIntegrationsConfiguration{}, nil
-	case "PdfViewerOutOfProcessIframeEnabled":
-		return &PdfViewerOutOfProcessIframeEnabled{}, nil
 	case "LockScreenAutoStartOnlineReauth":
 		return &LockScreenAutoStartOnlineReauth{}, nil
 	case "MemorySaverModeSavings":
@@ -34526,8 +34207,6 @@ func newByName(name string) (Policy, error) {
 		return &KioskBrowserPermissionsAllowedForOrigins{}, nil
 	case "LensOnGalleryEnabled":
 		return &LensOnGalleryEnabled{}, nil
-	case "HistorySearchSettings":
-		return &HistorySearchSettings{}, nil
 	case "DefaultJavaScriptOptimizerSetting":
 		return &DefaultJavaScriptOptimizerSetting{}, nil
 	case "JavaScriptOptimizerAllowedForSites":
@@ -34824,8 +34503,6 @@ func newByName(name string) (Policy, error) {
 		return &ChromeSuggestionsSettings{}, nil
 	case "RestrictBackgroundFetchFromServiceWorkerEnabled":
 		return &RestrictBackgroundFetchFromServiceWorkerEnabled{}, nil
-	case "GeminiEnterpriseSettings":
-		return &GeminiEnterpriseSettings{}, nil
 	case "RestrictYouTubeCookiesDeletion":
 		return &RestrictYouTubeCookiesDeletion{}, nil
 	case "AutofillSettings":
@@ -34878,10 +34555,14 @@ func newByName(name string) (Policy, error) {
 		return &AllHttpAuthSchemesAllowedForProxies{}, nil
 	case "ClipboardHistoryEnabled":
 		return &ClipboardHistoryEnabled{}, nil
-	case "ManagedClientCertificateForUserConfig":
-		return &ManagedClientCertificateForUserConfig{}, nil
 	case "GeminiEnterpriseUrl":
 		return &GeminiEnterpriseUrl{}, nil
+	case "IsolatedModeUserInstalledExtensionsSettings":
+		return &IsolatedModeUserInstalledExtensionsSettings{}, nil
+	case "IsolatedModeForceInstalledExtensionsSettings":
+		return &IsolatedModeForceInstalledExtensionsSettings{}, nil
+	case "DeviceSystemNetworkRequestsAutoSelectCertificateForUrls":
+		return &DeviceSystemNetworkRequestsAutoSelectCertificateForUrls{}, nil
 	default:
 		return nil, errors.New("Unknown policy " + name)
 	}
