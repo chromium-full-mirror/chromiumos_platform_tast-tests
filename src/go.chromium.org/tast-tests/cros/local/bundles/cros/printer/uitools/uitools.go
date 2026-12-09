@@ -79,7 +79,7 @@ type PrinterInfo struct {
 
 // GetPpdWindowFinder will create the finder for the given printer name.
 func GetPpdWindowFinder(printerName string) *nodewith.Finder {
-	return nodewith.Role(role.Window).HasClass("Widget").NameStartingWith(printerName + ".ppd").First()
+	return nodewith.Role(role.Window).HasClass("Widget").NameRegex(regexp.MustCompile("^" + regexp.QuoteMeta(printerName) + `.*\.txt`)).First()
 }
 
 // GetEulaFinder will create the finder for the given eulaLink string.
