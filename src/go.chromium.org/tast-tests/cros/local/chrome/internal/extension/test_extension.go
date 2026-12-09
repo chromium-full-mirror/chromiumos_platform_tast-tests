@@ -322,8 +322,13 @@ tast.automation = (() => {
       return;
     }
 
+    if (timerId) {
+      clearTimeout(timerId);
+      timerId = undefined;
+    }
     const staleDesktop = desktop;
     desktop = undefined;
+    desktopRefCount = 0;
     for (const {node, type, cb} of [...listeners]) {
       if (node === staleDesktop || node.role === undefined) {
         try {
@@ -381,12 +386,15 @@ tast.automation = (() => {
       return desktop;
      },
 
-     "releaseDesktop": () => {
+     "releaseDesktop": (d) => {
+       if (d !== undefined && d !== desktop) {
+         return;
+       }
        if (desktopRefCount <= 0) {
          return;
        }
        --desktopRefCount;
-       if (desktopRefCount == 0) {
+       if (desktopRefCount === 0) {
          if (autoRelease)
            scheduleRelease();
        }
@@ -404,6 +412,11 @@ tast.automation = (() => {
 
      "setAutoRelease": (newAutoRelease) => {
        autoRelease = newAutoRelease;
+       if (autoRelease && desktop && desktopRefCount === 0) {
+         scheduleRelease();
+       }
+       // Leave any pending timerId running when disabling autoRelease so an
+       // already-scheduled teardown still completes unless getDesktop() cancels it.
      },
   };
 
@@ -420,7 +433,7 @@ tast.automation = (() => {
           try {
             cb(d);
           } finally {
-            automation.releaseDesktop();
+            automation.releaseDesktop(d);
           }
         }, (err) => {
           const hadLastError = Object.hasOwn(chrome.runtime, 'lastError');
@@ -444,7 +457,7 @@ tast.automation = (() => {
         return undefined;
       }
       return automation.getDesktop().then((d) => {
-        automation.releaseDesktop();
+        automation.releaseDesktop(d);
         return d;
       });
     };

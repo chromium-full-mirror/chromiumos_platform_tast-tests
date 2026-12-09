@@ -6,6 +6,7 @@ package nodewith
 
 import (
 	"regexp"
+	"strings"
 	gotesting "testing"
 
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/role"
@@ -102,5 +103,62 @@ func TestPrettyPrinter(t *gotesting.T) {
 		if out != tc.out {
 			t.Errorf("%+v.attributesBytes() failed:\ngot:\n%v\nexpected:\n%v", tc.in, string(out), tc.out)
 		}
+	}
+}
+
+func TestGenerateQuery(t *gotesting.T) {
+	commonContains := []string{
+		"const desktopRoot = await tast.automation.getDesktop();",
+		"try {",
+		"} finally {",
+		"tast.automation.releaseDesktop(desktopRoot);",
+	}
+	for _, tc := range []struct {
+		name     string
+		gen      func() (string, error)
+		contains []string
+		excludes []string
+	}{
+		{
+			name:     "root",
+			gen:      Root().GenerateQuery,
+			contains: []string{"let node = desktopRoot;"},
+			excludes: []string{"node.find(", "node.findAll("},
+		},
+		{
+			name:     "single_node",
+			gen:      Role(role.Button).First().GenerateQuery,
+			contains: []string{"node = node.find("},
+		},
+		{
+			name:     "multiple_nodes",
+			gen:      Role(role.Button).GenerateQueryForMultipleNodes,
+			contains: []string{"nodes = node.findAll("},
+		},
+		{
+			name: "name_and_ancestor",
+			gen:  Name("ok").Ancestor(Role(role.Dialog)).First().GenerateQuery,
+			contains: []string{
+				"let locale = chrome.i18n.getUILanguage();",
+				"function selectName(names)",
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *gotesting.T) {
+			q, err := tc.gen()
+			if err != nil {
+				t.Fatalf("generate query failed: %v", err)
+			}
+			for _, want := range append(commonContains, tc.contains...) {
+				if !strings.Contains(q, want) {
+					t.Errorf("generated query missing %q:\n%s", want, q)
+				}
+			}
+			for _, unwanted := range tc.excludes {
+				if strings.Contains(q, unwanted) {
+					t.Errorf("generated query unexpectedly contains %q:\n%s", unwanted, q)
+				}
+			}
+		})
 	}
 }

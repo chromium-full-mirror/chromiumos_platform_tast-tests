@@ -165,6 +165,7 @@ func IsNodeNotFoundErr(err error) bool {
 
 // GenerateQuery generates the JS query to find this node.
 // It must be called in an async function because it starts by awaiting the chrome.automation Desktop node.
+// The generated snippet declares desktopRoot, node, and nodes (plus locale and selectName when needed).
 // The final node will be in the variable node.
 func (f *Finder) GenerateQuery() (string, error) {
 	return f.generateQuery(false)
@@ -172,6 +173,7 @@ func (f *Finder) GenerateQuery() (string, error) {
 
 // GenerateQueryForMultipleNodes generates the JS query to find one or more nodes.
 // It must be called in an async function because it starts by awaiting the chrome.automation Desktop node.
+// The generated snippet declares desktopRoot, node, and nodes (plus locale and selectName when needed).
 func (f *Finder) GenerateQueryForMultipleNodes() (string, error) {
 	return f.generateQuery(true)
 }
@@ -180,13 +182,14 @@ func (f *Finder) GenerateQueryForMultipleNodes() (string, error) {
 func (f *Finder) generateQuery(multipleNodes bool) (string, error) {
 	// Both node and nodes need to be generated now so they can be used in the subqueries.
 	out := `
-		let node = await tast.automation.getDesktop();
+		const desktopRoot = await tast.automation.getDesktop();
+		let node = desktopRoot;
 		let nodes = [];
 		try {
 	`
 	epilog := `
 		} finally {
-			tast.automation.releaseDesktop();
+			tast.automation.releaseDesktop(desktopRoot);
 		}
 	`
 	if f.nameInTree() {

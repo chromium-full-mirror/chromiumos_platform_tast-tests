@@ -191,8 +191,8 @@ func NewScopedAutoRelease(ctx context.Context, tconn *chrome.TestConn) (*ScopedA
 	}, nil
 }
 
-// Reset resets the auto release to false. The existing automation tree will be
-// kept around.
+// Reset disables auto-release for future releaseDesktop calls.
+// Any already-scheduled teardown still runs unless getDesktop cancels it.
 func (ar *ScopedAutoRelease) Reset(ctx context.Context) error {
 	return ar.tconn.Eval(ctx, "tast.automation.setAutoRelease(false)", nil)
 }
@@ -200,20 +200,20 @@ func (ar *ScopedAutoRelease) Reset(ctx context.Context) error {
 // evalQuery runs finder query q and body in one async JS try/finally block so
 // Go-side timeouts cannot leak desktopRefCount. The outer getDesktop/releaseDesktop
 // keeps desktop pinned across body (e.g., async BoundsForRange and multi-query Select).
-// body shares scope with q and must not redeclare node, nodes, locale, or selectName.
-// Mutating bodies must not await after their action because evalQuery retries on
-// "Promise was collected".
+// body shares scope with q and must not redeclare desktop, desktopRoot, node,
+// nodes, locale, or selectName. Mutating bodies must not await after their
+// action because evalQuery retries on "Promise was collected".
 func (ac *Context) evalQuery(ctx context.Context, q, body string, out interface{}) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	expr := fmt.Sprintf(`(async () => {
-		await tast.automation.getDesktop();
+		const desktop = await tast.automation.getDesktop();
 		try {
 			%s
 			%s
 		} finally {
-			tast.automation.releaseDesktop();
+			tast.automation.releaseDesktop(desktop);
 		}
 	})()`, q, body)
 	err := ac.tconn.Eval(ctx, expr, out)
@@ -455,7 +455,7 @@ func (ac *Context) setupWatcher(ctx context.Context, finder *nodewith.Finder, ev
 		return nil, err
 	}
 	expr := fmt.Sprintf(`async function(eventType) {
-		await tast.automation.getDesktop();
+		const desktop = await tast.automation.getDesktop();
 		try {
 			%s
 			let released = false;
@@ -469,13 +469,13 @@ func (ac *Context) setupWatcher(ctx context.Context, finder *nodewith.Finder, ev
 				try {
 					node.removeEventListener(eventType, callback);
 				} finally {
-					tast.automation.releaseDesktop();
+					tast.automation.releaseDesktop(desktop);
 				}
 			};
 			node.addEventListener(eventType, callback);
 			return { events, callback, release };
 		} catch (err) {
-			tast.automation.releaseDesktop();
+			tast.automation.releaseDesktop(desktop);
 			throw err;
 		}
 	}`, q)
@@ -690,7 +690,7 @@ func (ac *Context) WaitUntilExists(finder *nodewith.Finder) Action {
 
 		expr := fmt.Sprintf(`async function(timeoutMs, timeoutMsg) {
 			const deadline = performance.now() + timeoutMs;
-			await tast.automation.getDesktop();
+			const desktop = await tast.automation.getDesktop();
 			async function runQuery() {
 				%s
 			}
@@ -745,7 +745,7 @@ func (ac *Context) WaitUntilExists(finder *nodewith.Finder) Action {
 					chrome.automation.removeTreeChangeObserver(retryQuery);
 				});
 			} finally {
-				tast.automation.releaseDesktop();
+				tast.automation.releaseDesktop(desktop);
 			}
 		}`, q)
 
