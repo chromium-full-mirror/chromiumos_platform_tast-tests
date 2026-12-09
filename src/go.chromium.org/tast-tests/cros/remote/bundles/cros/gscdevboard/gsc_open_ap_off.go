@@ -17,6 +17,10 @@ import (
 const (
 	// GSC opens ccd after 5 power button presses with short unlock
 	expectedShortPressCount = 5
+	// Ti50 pulses EC_RST_L once during CCD open
+	expectedEcRstEventCountTi50 = 2
+	// Cr50 pulses EC_RST_L twice during CCD open
+	expectedEcRstEventCountCr50 = 4
 	// Try up to 10 power button presses
 	maxTestPressCount = 10
 )
@@ -102,6 +106,16 @@ func GSCOpenAPOff(ctx context.Context, s *testing.State) {
 
 	config := s.Param().(configOpenAPOff)
 
+	var expectedEcRstDuration time.Duration
+	var expectedEcRstEventCount int
+	if b.TestbedType == ti50.GscH1Shield {
+		expectedEcRstDuration = 5 * time.Millisecond
+		expectedEcRstEventCount = expectedEcRstEventCountCr50
+	} else {
+		expectedEcRstDuration = 10 * time.Millisecond
+		expectedEcRstEventCount = expectedEcRstEventCountTi50
+	}
+
 	s.Logf("Restarting GSC with %s", config.strap)
 	b.ResetWithStraps(ctx, config.strap, ti50.ApOff, ti50.CcdDisconnected)
 	th.MustSucceed(i.WaitUntilBooted(ctx), "GSC failed to boot")
@@ -173,6 +187,13 @@ func GSCOpenAPOff(ctx context.Context, s *testing.State) {
 	}
 	s.Log("Ran GSC reset")
 
+	gpioMonitor := b.GpioMonitorStart(ctx, ti50.GpioTi50EcRstL)
+	// Clear events
+	b.GpioMonitorRead(ctx, gpioMonitor)
+	if !b.GpioGet(ctx, ti50.GpioTi50EcRstL) {
+		s.Fatal("EC_RST_L is already asserted")
+	}
+
 	out, err := i.Command(ctx, "ccd open")
 	th.MustSucceed(err, "failed to run ccd open")
 	s.Logf("CCD open output: %s", out)
@@ -197,6 +218,11 @@ func GSCOpenAPOff(ctx context.Context, s *testing.State) {
 			s.Log("out: ", out)
 		}
 	}
+	// Wait for GSC to stop printing output after CCD open.
+	th.MustSucceed(i.WaitUntilBooted(ctx), "Failed to finish CCD open")
+	events := b.GpioMonitorFinish(ctx, gpioMonitor)
+	s.Log("EC_RST_L events: ", events)
+
 	if j != expectedShortPressCount {
 		s.Errorf("Unexpected power button count: expected %d got %d", expectedShortPressCount, j)
 	}
@@ -204,4 +230,15 @@ func GSCOpenAPOff(ctx context.Context, s *testing.State) {
 		s.Error("Unable to open ccd")
 	}
 	s.Logf("Opened ccd after %d power button presses", j)
+
+	// Verify EC_RST_L behavior.
+	if len(events.Sorted) != expectedEcRstEventCount {
+		s.Fatalf("Unexpected EC_RST_L event count: expected %d got %d", expectedEcRstEventCount, len(events.Sorted))
+	}
+	duration, err := events.FindLastPulseDuration(ti50.GpioTi50EcRstL, utils.GpioEdgeFalling)
+	if err != nil {
+		s.Error("Failed to find EC_RST_L pulse: ", err)
+	} else if duration < expectedEcRstDuration-time.Millisecond || duration > expectedEcRstDuration+time.Millisecond {
+		s.Errorf("Unexpected EC_RST_L pulse width: expected %s+-1ms got %s", expectedEcRstDuration, duration)
+	}
 }

@@ -6,6 +6,7 @@ package utils
 
 import (
 	"testing"
+	"time"
 
 	"go.chromium.org/tast-tests/cros/common/firmware/ti50"
 )
@@ -414,4 +415,127 @@ func TestGpioEventsFindReturnsCopy(t *testing.T) {
 	mutateAndVerify("FindFirstAfter", func() *GpioEvent {
 		return events.FindFirstAfter(ev1, ti50.GpioTi50EcRstL)
 	}, ev2)
+}
+
+func TestGpioEventsFindLastPulseDuration(t *testing.T) {
+	tests := []struct {
+		name    string
+		events  GpioEvents
+		gpio    ti50.GpioName
+		edge    GpioEdge
+		want    time.Duration
+		wantErr bool
+	}{
+		{
+			name: "single_falling_pulse",
+			events: newGpioEvents(
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 1000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 11000},
+			),
+			gpio: ti50.GpioTi50EcRstL,
+			edge: GpioEdgeFalling,
+			want: 10 * time.Millisecond,
+		},
+		{
+			name: "multiple_falling_pulses_uses_last",
+			events: newGpioEvents(
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 1000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 21000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 30000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 35000},
+			),
+			gpio: ti50.GpioTi50EcRstL,
+			edge: GpioEdgeFalling,
+			want: 5 * time.Millisecond,
+		},
+		{
+			name: "single_rising_pulse",
+			events: newGpioEvents(
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 5000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 12500},
+			),
+			gpio: ti50.GpioTi50EcRstL,
+			edge: GpioEdgeRising,
+			want: 7500 * time.Microsecond,
+		},
+		{
+			name: "multiple_rising_pulses_uses_last",
+			events: newGpioEvents(
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 1000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 4000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 10000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 18000},
+			),
+			gpio: ti50.GpioTi50EcRstL,
+			edge: GpioEdgeRising,
+			want: 8 * time.Millisecond,
+		},
+		{
+			name: "ignores_other_gpio_events",
+			events: newGpioEvents(
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 1000},
+				GpioEvent{Name: ti50.GpioTi50ResetL, Edge: GpioEdgeRising, TimestampUS: 3000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 11000},
+				GpioEvent{Name: ti50.GpioTi50ResetL, Edge: GpioEdgeFalling, TimestampUS: 15000},
+			),
+			gpio: ti50.GpioTi50EcRstL,
+			edge: GpioEdgeFalling,
+			want: 10 * time.Millisecond,
+		},
+		{
+			name: "error_no_matching_start_edge",
+			events: newGpioEvents(
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 1000},
+			),
+			gpio:    ti50.GpioTi50EcRstL,
+			edge:    GpioEdgeFalling,
+			wantErr: true,
+		},
+		{
+			name: "error_no_event_after_last_start",
+			events: newGpioEvents(
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 1000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeRising, TimestampUS: 11000},
+				GpioEvent{Name: ti50.GpioTi50EcRstL, Edge: GpioEdgeFalling, TimestampUS: 20000},
+			),
+			gpio:    ti50.GpioTi50EcRstL,
+			edge:    GpioEdgeFalling,
+			wantErr: true,
+		},
+		{
+			name: "error_missing_gpio",
+			events: newGpioEvents(
+				GpioEvent{Name: ti50.GpioTi50ResetL, Edge: GpioEdgeFalling, TimestampUS: 1000},
+				GpioEvent{Name: ti50.GpioTi50ResetL, Edge: GpioEdgeRising, TimestampUS: 2000},
+			),
+			gpio:    ti50.GpioTi50EcRstL,
+			edge:    GpioEdgeFalling,
+			wantErr: true,
+		},
+		{
+			name:    "error_empty_events",
+			events:  GpioEvents{},
+			gpio:    ti50.GpioTi50EcRstL,
+			edge:    GpioEdgeFalling,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.events.FindLastPulseDuration(tc.gpio, tc.edge)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("FindLastPulseDuration(%s, %s) = %v, nil; want error", tc.gpio, tc.edge, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("FindLastPulseDuration(%s, %s) unexpected error: %v", tc.gpio, tc.edge, err)
+			}
+			if got != tc.want {
+				t.Fatalf("FindLastPulseDuration(%s, %s) = %v, want %v", tc.gpio, tc.edge, got, tc.want)
+			}
+		})
+	}
 }

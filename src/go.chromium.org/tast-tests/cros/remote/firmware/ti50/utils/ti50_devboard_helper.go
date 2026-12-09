@@ -166,6 +166,22 @@ func (e GpioEvents) FindFirstAfter(target GpioEvent, name ti50.GpioName) *GpioEv
 	return nil
 }
 
+// FindLastPulseDuration finds the duration of the last pulse.
+func (e GpioEvents) FindLastPulseDuration(name ti50.GpioName, edge GpioEdge) (time.Duration, error) {
+	startEvent := e.FindLast(name, edge)
+	if startEvent == nil {
+		return 0, errors.Errorf("failed to find %s %s in %s", name, edge, e)
+	}
+	endEvent := e.FindFirstAfter(*startEvent, name)
+	if endEvent == nil {
+		return 0, errors.Errorf("failed to find %s event after %+v in %+v", name, startEvent, e)
+	}
+	if endEvent.TimestampUS < startEvent.TimestampUS {
+		return 0, errors.New("Start event happened after end event")
+	}
+	return time.Duration((endEvent.TimestampUS - startEvent.TimestampUS) * 1000), nil
+}
+
 // String prints the gpio events in a table for logging
 func (e GpioEvents) String() string {
 	events := make([]string, len(e.Sorted))
