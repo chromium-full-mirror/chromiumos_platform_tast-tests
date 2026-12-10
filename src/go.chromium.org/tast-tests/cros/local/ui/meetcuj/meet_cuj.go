@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"go.chromium.org/tast-tests/cros/common/action"
@@ -506,8 +508,9 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 		return pv, errors.Wrap(err, "failed to wait for participant info")
 	}
 
-	expectedParticipantCount := botsInCall + 1
-	if err := meetHelper.CheckParticipantCount(ctx, expectedParticipantCount); err != nil {
+	var expectedParticipantCount atomic.Int32
+	expectedParticipantCount.Store(int32(botsInCall + 1))
+	if err := meetHelper.CheckParticipantCount(ctx, int(expectedParticipantCount.Load())); err != nil {
 		return pv, errors.Wrap(err, "the number of bots is unexpected")
 	}
 
@@ -639,6 +642,9 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 	defer resetAutoRelease(closeCtx)
 
 	if err := recorder.Run(ctx, func(ctx context.Context) (retErr error) {
+		// runCtx is not cancelled when this function returns, so that
+		// recorder.stopRecording() can stop an unfinished tracing session.
+		runCtx := ctx
 		// Open up the collab window inside the recorder to collect
 		// PageLoad.PaintTiming.NavigationToFirstContentfulPaint.
 		var collaborationRE *regexp.Regexp
@@ -770,7 +776,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 				return errors.Wrap(err, "failed to start screen sharing")
 			}
 			isPresenting = true
-			expectedParticipantCount++
+			expectedParticipantCount.Add(1)
 			dismissPromptIfExists(ctx, tconn, clearPromptsChannel)
 
 			endPresentSection(ctx)
@@ -786,25 +792,65 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			errc <- graphics.MeasureGPUCounters(ctx, meetTimeout, pv)
 		}, "measure GPU counters")
 
-		var addBotsErr error
-		stopAddBotsC := make(chan struct{})
-		defer func(ctx context.Context) {
-			close(stopAddBotsC)
-			if addBotsErr != nil {
-				retErr = errors.Wrapf(retErr, "failed to run bot phases during the Meet call: %v", addBotsErr)
-			}
-		}(ctx)
+		bgCleanupCtx := ctx
+		ctx, cancel = ctxutil.Shorten(ctx, 15*time.Second)
+		defer cancel()
 
+		bgCtx, bgCancel := context.WithCancel(ctx)
+		var bgWg sync.WaitGroup
+		var addBotsErr, tracingErr error
 		var stopSnapshot func(ctx context.Context) error
+		// stopAndClearSnapshot stops the current snapshot and clears stopSnapshot
+		// so that the deferred cleanup does not stop it again.
+		stopAndClearSnapshot := func(ctx context.Context) error {
+			if stopSnapshot == nil {
+				return nil
+			}
+			err := stopSnapshot(ctx)
+			stopSnapshot = nil
+			return err
+		}
+		defer func(ctx context.Context) {
+			// Cancel and join background goroutines before accessing shared
+			// state or returning to recorder.stopRecording().
+			bgCancel()
+			bgWg.Wait()
+
+			if err := stopAndClearSnapshot(ctx); err != nil {
+				testing.ContextLog(ctx, "Failed to stop final snapshot: ", err)
+			}
+
+			for _, bg := range []struct {
+				msg string
+				err error
+			}{
+				{"failed to complete tracing", tracingErr},
+				{"failed to run bot phases during the Meet call", addBotsErr},
+			} {
+				if bg.err == nil {
+					continue
+				}
+				// A goroutine that only stopped because bgCtx was cancelled or timed
+				// out after the main flow failed is not the cause of the failure, so
+				// only log it.
+				if retErr != nil && errors.Is(bg.err, bgCtx.Err()) {
+					testing.ContextLogf(ctx, "Background goroutine was cancelled: %s: %v", bg.msg, bg.err)
+					continue
+				}
+				retErr = errors.Wrapf(retErr, "%s: %v", bg.msg, bg.err)
+			}
+		}(bgCleanupCtx)
+
 		numPhases := len(meet.Bots)
 		// If there are multiple phases, collect a shortened list of UMA
 		// metrics for each phase.
 		ashMetrics, browserMetrics := cujrecorder.GetShortenedPerformanceMetrics()
-		async.Run(ctx, func(ctx context.Context) {
+		bgWg.Add(1)
+		async.Run(bgCtx, func(ctx context.Context) {
+			defer bgWg.Done()
 			if numPhases == 1 {
 				return
 			}
-
 			// The call will be split into len(meet.Bots) phases.
 			// Each phase i will have meet.Bots[i] number of bots in the call.
 			// At this point in the test, the first set of bots have already
@@ -816,107 +862,95 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			// bot counts.
 			phaseDuration := meetTimeout / time.Duration(numPhases)
 
-			addingMoreBots := true
-			for addingMoreBots {
+			for {
 				// Prefix the metric with the number of people in the call.
 				// This is the number of bots in the call + the user themselves.
-				stopSnapshot, err = recorder.StartSnapshot(ctx, fmt.Sprintf("%dp", botsInCall+1), ashMetrics, browserMetrics)
-				if err != nil {
-					addBotsErr = errors.Wrapf(err, "failed to start snapshot for phase %d", currentPhase)
-					break
+				var snapErr error
+				stopSnapshot, snapErr = recorder.StartSnapshot(ctx, fmt.Sprintf("%dp", botsInCall+1), ashMetrics, browserMetrics)
+				if snapErr != nil {
+					addBotsErr = errors.Wrapf(snapErr, "failed to start snapshot for phase %d", currentPhase)
+					return
 				}
 
 				// End the goroutine early if we added the bots for the
 				// last phase.
 				if currentPhase == numPhases-1 {
-					addingMoreBots = false
-					break
+					return
 				}
 
-				select {
 				// Subtract the time it took to add the bots from the phase
 				// duration. For the first bot phase, the bots are added before
 				// recorder.Run, so we subtract a negligible amount of time
 				// from the phase duration.
-				case <-time.After(phaseDuration - time.Since(startBotAddTime)):
-					// Complete the snapshot of the last phase.
-					if err := stopSnapshot(ctx); err != nil {
-						addBotsErr = errors.Wrapf(err, "failed to stop snapshot for phase %d", currentPhase)
-					}
-					stopSnapshot = nil
-
-					// Take a screenshot of the previous phase.
-					recorder.CustomScreenshot(ctx)
-
-					startBotAddTime = time.Now()
-
-					currentPhase++
-					numBotsToAdd = meet.Bots[currentPhase] - botsInCall
-
-					if err := AddBots(ctx, bc, numBotsToAdd, meetTimeout, meetingCode, meet.BotsOptions); err != nil {
-						addBotsErr = errors.Wrapf(err, "failed to add %d bots", numBotsToAdd)
-						addingMoreBots = false
-						break
-					}
-					botsInCall += numBotsToAdd
-					recorder.Annotate(ctx, fmt.Sprintf("Added_%d_bots", numBotsToAdd))
-
-					if expectedParticipantCount <= 2 {
-						dismissPromptIfExists(ctx, tconn, clearPromptsChannel)
-					}
-
-					// Ensure to properly keep track of how many participants
-					// are in the call, which would include the current user
-					// and the optional screensharing connection.
-					expectedParticipantCount += numBotsToAdd
-
-				case <-stopAddBotsC:
+				timer := time.NewTimer(phaseDuration - time.Since(startBotAddTime))
+				select {
+				case <-timer.C:
+				case <-ctx.Done():
+					timer.Stop()
 					testing.ContextLog(ctx, "add_bots: Background signaled to stop")
-					addBotsErr = errors.Errorf("failed to complete phase %d, background signaled to stop", currentPhase)
-					addingMoreBots = false
+					addBotsErr = errors.Wrapf(ctx.Err(), "failed to complete phase %d, background signaled to stop", currentPhase)
+					return
 				}
+
+				// Complete the snapshot of the last phase.
+				if err := stopAndClearSnapshot(ctx); err != nil {
+					addBotsErr = errors.Wrapf(err, "failed to stop snapshot for phase %d", currentPhase)
+					return
+				}
+
+				// Take a screenshot of the previous phase.
+				recorder.CustomScreenshot(ctx)
+
+				startBotAddTime = time.Now()
+
+				currentPhase++
+				numBotsToAdd := meet.Bots[currentPhase] - botsInCall
+
+				if err := AddBots(ctx, bc, numBotsToAdd, meetTimeout, meetingCode, meet.BotsOptions); err != nil {
+					addBotsErr = errors.Wrapf(err, "failed to add %d bots", numBotsToAdd)
+					return
+				}
+				botsInCall += numBotsToAdd
+				recorder.Annotate(ctx, fmt.Sprintf("Added_%d_bots", numBotsToAdd))
+
+				if expectedParticipantCount.Load() <= 2 {
+					dismissPromptIfExists(ctx, tconn, clearPromptsChannel)
+				}
+				// Ensure to properly keep track of how many participants
+				// are in the call, which would include the current user
+				// and the optional screensharing connection.
+				expectedParticipantCount.Add(int32(numBotsToAdd))
 			}
 		}, "increasing bot count during test")
-		defer func(ctx context.Context) {
-			if stopSnapshot == nil {
-				return
-			}
-			if err := stopSnapshot(ctx); err != nil {
-				testing.ContextLog(ctx, "Failed to stop final snapshot: ", err)
-			}
-		}(ctx)
 
 		// Record trace for 30 seconds.
 		// See go/trace-in-cuj-tests about rules for tracing.
-		var tracingErr error
 		traceDuration := 30 * time.Second
-		stopTracingC := make(chan struct{})
-		defer func(ctx context.Context) {
-			close(stopTracingC)
-			if tracingErr != nil {
-				retErr = errors.Wrapf(retErr, "failed to complete tracing: %v", tracingErr)
-			}
-		}(ctx)
+		startTracingRoutine := func() {
+			bgWg.Add(1)
+			async.Run(runCtx, func(ctx context.Context) {
+				defer bgWg.Done()
 
-		startTracingRoutine := func(ctx context.Context) {
-			async.Run(ctx, func(ctx context.Context) {
+				// StartTracing does not use bgCtx, so check it before starting.
+				if bgCtx.Err() != nil {
+					tracingErr = errors.Wrap(bgCtx.Err(), "failed to start tracing, background signaled to stop")
+					return
+				}
 				if err := recorder.StartTracing(ctx, outDir, dataPath(cujrecorder.SystemTraceConfigFile)); err != nil {
 					tracingErr = errors.Wrap(err, "failed to start tracing")
 					return
 				}
 
-				for {
-					select {
-					case <-time.After(traceDuration):
-						if err := recorder.StopTracing(ctx); err != nil {
-							tracingErr = errors.Wrap(err, "failed to stop tracing")
-						}
-						return
-					case <-stopTracingC:
-						testing.ContextLog(ctx, "tracing: Background signaled to stop")
-						tracingErr = errors.New("failed to complete tracing, background signaled to stop")
-						return
+				timer := time.NewTimer(traceDuration)
+				defer timer.Stop()
+				select {
+				case <-timer.C:
+					if err := recorder.StopTracing(ctx); err != nil {
+						tracingErr = errors.Wrap(err, "failed to stop tracing")
 					}
+				case <-bgCtx.Done():
+					testing.ContextLog(ctx, "tracing: Background signaled to stop")
+					tracingErr = errors.Wrap(bgCtx.Err(), "failed to complete tracing, background signaled to stop")
 				}
 			}, /*prefix=*/ "Tracing")
 		}
@@ -926,11 +960,12 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			// Start an annotation section to interact with Google Docs.
 			endDocsInteractions := recorder.AnnotateSection(ctx, "Docs_interactions")
 
+			var stopDocsSnapshot func(ctx context.Context) error
 			// Since adding bots also takes snapshots, to avoid collision, only start
 			// snapshot for Google Docs if the number of bots won't vary during
 			// meetTimeout.
 			if numPhases == 1 {
-				stopSnapshot, err = recorder.StartSnapshot(ctx, "Docs", ashMetrics, browserMetrics)
+				stopDocsSnapshot, err = recorder.StartSnapshot(ctx, "Docs", ashMetrics, browserMetrics)
 				if err != nil {
 					return errors.Wrap(err, "failed to start snapshot for Google Docs")
 				}
@@ -1002,7 +1037,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 				)
 			}
 
-			startTracingRoutine(ctx)
+			startTracingRoutine()
 
 			// Start an annotation section for typing on the Google Doc.
 			endTypingSection := recorder.AnnotateSection(ctx, "Type_on_docs")
@@ -1069,7 +1104,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			endDocsInteractions(ctx)
 
 			if numPhases == 1 {
-				if err := stopSnapshot(ctx); err != nil {
+				if err := stopDocsSnapshot(ctx); err != nil {
 					return errors.Wrap(err, "failed to stop snapshot for Google Docs")
 				}
 			}
@@ -1095,8 +1130,9 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 					if err != nil {
 						return errors.Wrap(err, "failed to get info for the videos")
 					}
-					if len(videos) != expectedParticipantCount {
-						return errors.Errorf("the number of videos is not expected, want %v; got %v", expectedParticipantCount, len(videos))
+					want := int(expectedParticipantCount.Load())
+					if len(videos) != want {
+						return errors.Errorf("the number of videos is not expected, want %v; got %v", want, len(videos))
 					}
 					return nil
 				}, &testing.PollOptions{Timeout: time.Minute, Interval: 5 * time.Second}); err != nil {
@@ -1106,7 +1142,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 				recorder.CustomScreenshot(ctx)
 			}
 		} else {
-			startTracingRoutine(ctx)
+			startTracingRoutine()
 		}
 
 		// "Stop presenting" if the test wants to interact with
@@ -1118,7 +1154,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			// When a participant share the screen, one more participant
 			// is added to the meeting. Therefore, when screen sharing stops,
 			// the number of participants should decrease by one.
-			expectedParticipantCount--
+			expectedParticipantCount.Add(-1)
 			isPresenting = false
 		}
 
@@ -1151,11 +1187,12 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			// Start an annotation section to interact with Google Slides.
 			endSlidesInteractions := recorder.AnnotateSection(ctx, "Slides_interactions")
 
+			var stopSlidesSnapshot func(ctx context.Context) error
 			// Since adding bots also takes snapshots, to avoid collision, only start
 			// snapshot for Google Slides if the number of bots won't vary during
 			// meetTimeout.
 			if numPhases == 1 {
-				stopSnapshot, err = recorder.StartSnapshot(ctx, "Slides", ashMetrics, browserMetrics)
+				stopSlidesSnapshot, err = recorder.StartSnapshot(ctx, "Slides", ashMetrics, browserMetrics)
 				if err != nil {
 					return errors.Wrap(err, "failed to start snapshot for Google Slides")
 				}
@@ -1194,7 +1231,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			endSlidesInteractions(ctx)
 
 			if numPhases == 1 {
-				if err := stopSnapshot(ctx); err != nil {
+				if err := stopSlidesSnapshot(ctx); err != nil {
 					return errors.Wrap(err, "failed to stop snapshot for Google Slides")
 				}
 			}
@@ -1204,11 +1241,12 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			// Start an annotation section to interact with Google Sheets.
 			endSheetsInteractions := recorder.AnnotateSection(ctx, "Sheets_interactions")
 
+			var stopSheetsSnapshot func(ctx context.Context) error
 			// Since adding bots also takes snapshots, to avoid collision, only start
 			// snapshot for Google Sheets if the number of bots won't vary during
 			// meetTimeout.
 			if numPhases == 1 {
-				stopSnapshot, err = recorder.StartSnapshot(ctx, "Sheets", ashMetrics, browserMetrics)
+				stopSheetsSnapshot, err = recorder.StartSnapshot(ctx, "Sheets", ashMetrics, browserMetrics)
 				if err != nil {
 					return errors.Wrap(err, "failed to start snapshot for Google Sheets")
 				}
@@ -1227,7 +1265,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 				return errors.Wrap(err, "failed to start screen sharing")
 			}
 			isPresenting = true
-			expectedParticipantCount++
+			expectedParticipantCount.Add(1)
 
 			// Ensure the sheets deck gets scrolled.
 			clickOnPage := googledocs.ClickOnSheetsWebArea(tconn)
@@ -1241,7 +1279,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 			endSheetsInteractions(ctx)
 
 			if numPhases == 1 {
-				if err := stopSnapshot(ctx); err != nil {
+				if err := stopSheetsSnapshot(ctx); err != nil {
 					return errors.Wrap(err, "failed to stop snapshot for Google Sheets")
 				}
 			}
@@ -1281,7 +1319,7 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 		case <-time.After(2 * time.Second):
 			testing.ContextLog(ctx, "Dismiss prompt did not start")
 		}
-		if err := meetHelper.CheckParticipantCount(ctx, expectedParticipantCount); err != nil {
+		if err := meetHelper.CheckParticipantCount(ctx, int(expectedParticipantCount.Load())); err != nil {
 			if isPresenting && screenSharingStopped(ctx) == nil {
 				return errors.Wrap(err, "the number of bots is unexpected, screen sharing is interrupted")
 			}
