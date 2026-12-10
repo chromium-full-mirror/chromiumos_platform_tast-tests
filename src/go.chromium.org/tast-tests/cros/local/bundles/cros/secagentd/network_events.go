@@ -24,6 +24,7 @@ import (
 	"go.chromium.org/tast-tests/cros/local/bundles/cros/secagentd/secagentdprocfsscraper"
 	"go.chromium.org/tast-tests/cros/local/bundles/cros/secagentd/secagentdupstart"
 	"go.chromium.org/tast-tests/cros/local/dbusutil"
+	"go.chromium.org/tast-tests/cros/local/network/addrutil"
 	"go.chromium.org/tast-tests/cros/local/network/ping"
 	"go.chromium.org/tast-tests/cros/local/network/routing"
 	"go.chromium.org/tast-tests/cros/local/network/virtualnet/l4server"
@@ -419,9 +420,8 @@ func min(arg0, arg1 uint64) uint64 {
 func getPrimaryDeviceAddress(ctx context.Context, netType networkType) (string, error) {
 	typeIsIpv4 := map[networkType]bool{icmp: true, tcp: true, udp: true,
 		tcpV6: false, udpV6: false}
-	var listenAddr string = ""
 
-	/* use shill to grab the ipconfigs for the current active device. */
+	// Use shill to identify the interface of the current active device.
 	manager, err := shill.NewManager(ctx)
 	if err != nil {
 		return "", errors.Wrap(err, "unable to connect to shill manager")
@@ -439,37 +439,62 @@ func getPrimaryDeviceAddress(ctx context.Context, netType networkType) (string, 
 	if err != nil {
 		return "", errors.Wrapf(err, "unable to retrieve properties for the device %q of service %q", device, service)
 	}
-	ipconfigPaths, err := properties.GetObjectPaths("IPConfigs")
+	ifname, err := properties.GetString(shillconst.DevicePropertyInterface)
 	if err != nil {
-		return "", errors.Wrapf(err, "unable to retrieve IPConfigs from device %q of service %q", device, service)
+		return "", errors.Wrapf(err, "unable to retrieve Interface from device %q of service %q", device, service)
 	}
 
-	if len(ipconfigPaths) != 2 { // only expect an ipv4 and ipv6 address
-		return "", errors.Errorf("%d ip configs found for %q, expected two", len(ipconfigPaths), device)
+	// Read kernel interface addresses directly because shill does not expose
+	// an IPv6 IPConfig D-Bus object when no DNS servers are configured.
+	if typeIsIpv4[netType] {
+		addrs, err := addrutil.ReadInterfaceAddresses(ifname)
+		if err != nil {
+			return "", errors.Wrapf(err, "unable to read addresses for interface %q", ifname)
+		}
+		if addrs.IPv4Addr == nil {
+			return "", errors.Errorf("no IPv4 address found on interface %q", ifname)
+		}
+		return addrs.IPv4Addr.String(), nil
 	}
+	// Wait for a global-scope IPv6 address that has cleared DAD;
+	// addrutil.ReadInterfaceAddresses (via net.Interface.Addrs) does not filter
+	// tentative/dadfailed addresses, and nc bind() fails with EADDRNOTAVAIL on a
+	// tentative IPv6 address.
+	var ipv6Addr string
+	if err := testing.Poll(ctx, func(ctx context.Context) error {
+		var ok bool
+		var err error
+		ipv6Addr, ok, err = readyGlobalIPv6Addr(ctx, ifname)
+		if err != nil {
+			return testing.PollBreak(err)
+		}
+		if !ok {
+			return errors.Errorf("no ready non-link-local IPv6 address found on interface %q", ifname)
+		}
+		return nil
+	}, &testing.PollOptions{Timeout: 10 * time.Second, Interval: 200 * time.Millisecond}); err != nil {
+		return "", err
+	}
+	return ipv6Addr, nil
+}
 
-	for _, ifPath := range ipconfigPaths {
-		ipConfig, err := shill.NewIPConfig(ctx, ifPath)
-		if err != nil {
-			return "", errors.Wrapf(err, "could not create an ip config from interface %q", ifPath)
+func readyGlobalIPv6Addr(ctx context.Context, ifname string) (string, bool, error) {
+	out, err := testexec.CommandContext(ctx, "ip", "-6", "-o", "addr", "show", "dev", ifname,
+		"scope", "global", "-tentative", "-dadfailed", "-deprecated").Output(testexec.DumpLogOnError)
+	if err != nil {
+		return "", false, errors.Wrapf(err, "failed to query IPv6 addresses for interface %q", ifname)
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 4 || fields[2] != "inet6" {
+			continue
 		}
-		ipConfigProperties, err := ipConfig.GetIPProperties(ctx)
-		if err != nil {
-			return "", errors.Wrapf(err, "unable to grab all properties from ipConfig %q", ipConfig)
-		}
-		listenAddr = ipConfigProperties.Address
-		// make sure that the string parses into an ipv4 or ipv6 address.
-		ip := net.ParseIP(listenAddr)
-		if ip == nil {
-			return "", errors.Errorf("%q is not a valid ip address", listenAddr)
-		}
-		if typeIsIpv4[netType] && ip.To4() != nil { // To4 succeeds on ipv4 address strings only.
-			break
-		} else if ip.To4() == nil {
-			break
+		addrStr, _, _ := strings.Cut(fields[3], "/")
+		if ip := net.ParseIP(addrStr); ip != nil && ip.To4() == nil && !ip.IsLinkLocalUnicast() {
+			return ip.String(), true, nil
 		}
 	}
-	return listenAddr, nil
+	return "", false, nil
 }
 
 func doNetworkListenTest(bListens *[]*xdr.NetworkSocketListenEvent, bExecs *map[uint64]*xdr.ProcessExecEvent, cmdPids *map[uint64]bool, details networkProtocolDetails) (
@@ -606,7 +631,11 @@ func matchesProcess(processFromEvent *xdr.Process, cmdPids *map[uint64]bool, exe
 }
 
 func setupTestNetwork(ctx context.Context, network networkType) (*routing.SimpleNetworkEnv, *net.IP, error) {
-	testEnv := routing.NewSimpleNetworkEnv(true, true, true, true)
+	// Do not advertise the test env's dnsmasq via DHCP or RA RDNSS. It has no
+	// upstream servers and responds REFUSED to background system queries, which
+	// causes dnsproxyd to retry rapidly and fill secagentd's 2048-entry BPF LRU
+	// flow map, evicting the test's flows.
+	testEnv := routing.NewSimpleNetworkEnv(true /*ipv4*/, true /*ipv6*/, false /*dnsv4*/, false /*dnsv6*/)
 	if err := testEnv.SetUp(ctx); err != nil {
 		return nil, nil, errors.Wrap(err, "failed to set up routing test env")
 	}
@@ -620,21 +649,12 @@ func setupTestNetwork(ctx context.Context, network networkType) (*routing.Simple
 		return nil, nil, errors.Wrap(err, "failed to get inner addrs from router env")
 	}
 
-	var pingAddrsV4 string
-	var pingAddrsV6 []string
-
 	// Add IPV4 Addresses.
-	// Note: we can add DNS resolution too, but for MVP it's not necessary.
-	pingAddrsV4 = routerAddrs.IPv4Addr.String()
-
-	// Add IPV6 Addresses.
-	for _, ip := range routerAddrs.IPv6Addrs {
-		pingAddrsV6 = append(pingAddrsV6, ip.String())
-	}
-	pingAddrsV6 = append(pingAddrsV6, routing.TestDomainNameV6)
+	pingAddrsV4 := routerAddrs.IPv4Addr.String()
 
 	// Ping and make sure connection has been established.
-	for _, target := range pingAddrsV6 {
+	for _, ip := range routerAddrs.IPv6Addrs {
+		target := ip.String()
 		if err := ping.ExpectPingSuccessWithTimeout(ctx, target, "chronos", 10*time.Second); err != nil {
 			return nil, nil, errors.Wrapf(err, "network verification failed: %v is not reachable as user %s on host", target, "chronos")
 		}
