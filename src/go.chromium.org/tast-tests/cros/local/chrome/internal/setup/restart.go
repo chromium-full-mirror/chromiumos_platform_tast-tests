@@ -281,10 +281,6 @@ func RestartChromeForTesting(ctx context.Context, cfg *config.Config, extArgs []
 		disabledFeatures = append(disabledFeatures, "GetDisplayMediaRequiresUserActivation")
 	}
 
-	if cfg.DisableAccessibilityManifestV3GoogleTts() {
-		disabledFeatures = append(disabledFeatures, "AccessibilityManifestV3GoogleTts")
-	}
-
 	if cfg.DisableAccessibilityManifestV3AccessibilityCommon() {
 		disabledFeatures = append(disabledFeatures, "AccessibilityManifestV3AccessibilityCommon")
 	}

@@ -240,13 +240,6 @@ func (c *Config) EnableOOBETestAPI() bool { return c.m.EnableOOBETestAPI }
 // ProxyServer returns the proxy address if it is set.
 func (c *Config) ProxyServer() string { return c.m.ProxyServer }
 
-// DisableAccessibilityManifestV3GoogleTts returns true if
-// `AccessibilityManifestV3GoogleTts` feature should be disabled.
-// That is, forcing to use MV2 GoogleTts when it is true.
-func (c *Config) DisableAccessibilityManifestV3GoogleTts() bool {
-	return c.m.DisableAccessibilityManifestV3GoogleTts
-}
-
 // DisableAccessibilityManifestV3AccessibilityCommon returns true if
 // `AccessibilityManifestV3AccessibilityCommon` feature should be disabled.
 // That is, forcing to use MV2 accessibility common extension when it is true.
@@ -313,7 +306,6 @@ type MutableConfig struct {
 	ForceManualEnrollment                             bool             `reuse_match:"true"`
 	EnableOOBETestAPI                                 bool             `reuse_match:"true"`
 	ProxyServer                                       string           `reuse_match:"true"`
-	DisableAccessibilityManifestV3GoogleTts           bool             `reuse_match:"true"`
 	DisableAccessibilityManifestV3AccessibilityCommon bool             `reuse_match:"true"`
 	InstallUserTestExtension                          bool             `reuse_match:"true"`
 }
@@ -327,33 +319,32 @@ type Option func(cfg *MutableConfig) error
 func NewConfig(opts []Option) (*Config, error) {
 	cfg := &Config{
 		m: MutableConfig{
-			Creds:                                   defaultCreds,
-			KeepState:                               false,
-			KeepOwnership:                           false,
-			LoginMode:                               FakeLogin,
-			VKEnabled:                               false,
-			SkipOOBEAfterLogin:                      true,
-			WaitForCryptohome:                       true,
-			CustomLoginTimeout:                      0,
-			EnableLoginVerboseLogs:                  false,
-			InstallWebApp:                           false,
-			Region:                                  "us",
-			PolicyEnabled:                           false,
-			EnrollMode:                              NoEnroll,
-			EnrollmentCreds:                         credconfig.Creds{},
-			DisablePolicyKeyVerification:            false,
-			BreakpadTestMode:                        true,
-			EnableRestoreTabs:                       false,
-			SkipForceOnlineSignInForTesting:         false,
-			RemoveNotification:                      true,
-			HideCrashRestoreBubble:                  false,
-			ForceLaunchBrowser:                      false,
-			EphemeralUser:                           false,
-			UseGaiaConfig:                           "",
-			EnableHIDScreenOnOOBE:                   false,
-			EnableStackSampledMetrics:               false,
-			EnableOOBETestAPI:                       true,
-			DisableAccessibilityManifestV3GoogleTts: true,
+			Creds:                           defaultCreds,
+			KeepState:                       false,
+			KeepOwnership:                   false,
+			LoginMode:                       FakeLogin,
+			VKEnabled:                       false,
+			SkipOOBEAfterLogin:              true,
+			WaitForCryptohome:               true,
+			CustomLoginTimeout:              0,
+			EnableLoginVerboseLogs:          false,
+			InstallWebApp:                   false,
+			Region:                          "us",
+			PolicyEnabled:                   false,
+			EnrollMode:                      NoEnroll,
+			EnrollmentCreds:                 credconfig.Creds{},
+			DisablePolicyKeyVerification:    false,
+			BreakpadTestMode:                true,
+			EnableRestoreTabs:               false,
+			SkipForceOnlineSignInForTesting: false,
+			RemoveNotification:              true,
+			HideCrashRestoreBubble:          false,
+			ForceLaunchBrowser:              false,
+			EphemeralUser:                   false,
+			UseGaiaConfig:                   "",
+			EnableHIDScreenOnOOBE:           false,
+			EnableStackSampledMetrics:       false,
+			EnableOOBETestAPI:               true,
 			DisableAccessibilityManifestV3AccessibilityCommon: true,
 			InstallUserTestExtension:                          true,
 		},

@@ -611,15 +611,6 @@ func ProxyServer(addr string) Option {
 	}
 }
 
-// EnableAccessibilityManifestV3GoogleTts returns an Option to enable
-// `AccessibilityManifestV3GoogleTts`.
-func EnableAccessibilityManifestV3GoogleTts() Option {
-	return func(cfg *config.MutableConfig) error {
-		cfg.DisableAccessibilityManifestV3GoogleTts = false
-		return nil
-	}
-}
-
 // EnableAccessibilityManifestV3AccessibilityCommon returns an Option to enable
 // `AccessibilityManifestV3AccessibilityCommon`.
 func EnableAccessibilityManifestV3AccessibilityCommon() Option {

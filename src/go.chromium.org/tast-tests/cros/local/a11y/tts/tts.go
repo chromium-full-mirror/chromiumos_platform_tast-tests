@@ -19,10 +19,12 @@ import (
 	"go.chromium.org/tast/core/testing"
 )
 
-// List of extension IDs and URLs.
+// List of extension IDs and service worker paths.
 const (
-	ESpeakExtensionID    = "dakbfdmgjiabojdgbiljlhgjbokobjpg"
-	GoogleTTSExtensionID = "gjjabgpgjpampikjhjpfhneeoapjbjaf"
+	ESpeakExtensionID      = "dakbfdmgjiabojdgbiljlhgjbokobjpg"
+	espeakServiceWorker    = "espeak_tts_engine.js"
+	GoogleTTSExtensionID   = "gjjabgpgjpampikjhjpfhneeoapjbjaf"
+	googleTTSServiceWorker = "googletts_engine_js_bin-bundle.js"
 )
 
 // SetRate sets the speaking rate of the tts, relative to the default rate (1.0).
@@ -124,10 +126,10 @@ func voicesImpl(
 	return voices, nil
 }
 
-// EngineData represents data for a TTS background page. ExtensionID specifies
-// the ID of the background page. If |UseOnSpeakWithAudioStream| is true, we
-// listen to onSpeakWithAudioStream when accumulating utterances. Otherwise, we
-// listen to onSpeak.
+// EngineData represents data for a TTS extension service worker. ExtID
+// specifies the ID of the extension. If |UseOnSpeakWithAudioStream| is true,
+// we listen to onSpeakWithAudioStream when accumulating utterances. Otherwise,
+// we listen to onSpeak.
 type EngineData struct {
 	ExtID                     string
 	UseOnSpeakWithAudioStream bool
@@ -151,36 +153,85 @@ func EspeakEngine() EngineData {
 	}
 }
 
-// SpeechMonitor represents a connection to a TTS extension background
-// page and is used to verify spoken utterances.
+// SpeechMonitor represents a connection to a TTS extension service worker and
+// is used to verify spoken utterances.
 type SpeechMonitor struct {
 	conn *chrome.Conn
 }
 
-// RelevantSpeechMonitor searches through all possible connections to TTS
-// background pages and returns a SpeechMonitor for the one that matches engineData.
-// If no TTS background pages can be found, then all
-// test connections will be closed before returning. Otherwise the calling
-// function will close the connection.
-func RelevantSpeechMonitor(ctx context.Context, c *chrome.Chrome, tconn *chrome.TestConn, engineData EngineData) (*SpeechMonitor, error) {
-	if err := ensureTTSEngineLoaded(ctx, tconn, engineData); err != nil {
-		return nil, errors.Wrap(err, "failed to wait for the TTS engine to load")
+// targetURL returns the DevTools target URL for the TTS extension's MV3
+// service worker.
+func targetURL(extID string) (string, error) {
+	switch extID {
+	case GoogleTTSExtensionID:
+		return chrome.ExtensionServiceWorkerURL(extID, googleTTSServiceWorker), nil
+	case ESpeakExtensionID:
+		return chrome.ExtensionServiceWorkerURL(extID, espeakServiceWorker), nil
+	default:
+		return "", errors.Errorf("unsupported TTS extension ID %q", extID)
+	}
+}
+
+// waitForTargetReady waits until the connected TTS service worker is
+// initialized and ready for test instrumentation.
+func waitForTargetReady(ctx context.Context, conn *chrome.Conn, extID string) error {
+	readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	if extID == ESpeakExtensionID {
+		if err := conn.WaitForExpr(readyCtx, `typeof chrome !== 'undefined' && Boolean(chrome.ttsEngine && chrome.ttsEngine.onSpeakWithAudioStream)`); err != nil {
+			return errors.Wrap(err, "timed out waiting for the eSpeak TTS service worker to initialize")
+		}
+		return nil
 	}
 
-	extID := engineData.ExtID
-	bgURL := chrome.ExtensionBackgroundPageURL(extID)
-	if extID == ESpeakExtensionID {
-		bgURL = chrome.ExtensionServiceWorkerURL(extID, "espeak_tts_engine.js")
+	if err := conn.WaitForExpr(readyCtx, `typeof chrome !== 'undefined' && Boolean(chrome.runtime && chrome.extension)`); err != nil {
+		return errors.Wrap(err, "timed out waiting for Google TTS extension APIs to initialize")
 	}
-	targets, err := c.FindTargets(ctx, chrome.MatchTargetURL(bgURL))
+
+	// In split-incognito contexts (OOBE and Guest), Google TTS loads two
+	// service workers and skips initializing globalThis.engine in the
+	// non-incognito worker (googletts_engine_chromiumos_loader.js). Reject
+	// that inactive worker immediately instead of waiting for a timeout.
+	var skipNonIncognito bool
+	if err := conn.Eval(readyCtx, `chrome.runtime.getManifest().incognito === 'split' && !chrome.extension.inIncognitoContext`, &skipNonIncognito); err != nil {
+		testing.ContextLog(ctx, "Failed to check Google TTS split-incognito context: ", err)
+	} else if skipNonIncognito {
+		return errors.New("Google TTS non-incognito split-mode worker does not initialize engine")
+	}
+
+	// Wait for the Google TTS engine instance to finish initializing.
+	if err := conn.WaitForExpr(readyCtx, "Boolean(globalThis.engine)"); err != nil {
+		return errors.Wrap(err, "timed out waiting for the Google TTS service worker to initialize")
+	}
+	return nil
+}
+
+// RelevantSpeechMonitor searches through all possible connections to TTS
+// service workers and returns a SpeechMonitor for the one that matches
+// engineData. If no matching TTS target can be found, then all test
+// connections will be closed before returning. Otherwise the calling function
+// will close the connection.
+func RelevantSpeechMonitor(ctx context.Context, c *chrome.Chrome, tconn *chrome.TestConn, engineData EngineData) (*SpeechMonitor, error) {
+	extID := engineData.ExtID
+	url, err := targetURL(extID)
 	if err != nil {
 		return nil, err
 	}
 
-	// Find and connect to the correct TTS extension background page. For each
-	// potential background page:
-	// 1. Connect to the background page and wait for it to load.
-	// 2. Create a SpeechMonitor for the background page.
+	if err := ensureTTSEngineLoaded(ctx, tconn, engineData); err != nil {
+		return nil, errors.Wrap(err, "failed to wait for the TTS engine to load")
+	}
+
+	targets, err := c.FindTargets(ctx, chrome.MatchTargetURL(url))
+	if err != nil {
+		return nil, err
+	}
+
+	// Find and connect to the correct TTS extension service worker. For each
+	// potential target:
+	// 1. Connect to the target and wait for it to initialize.
+	// 2. Create a SpeechMonitor for the target.
 	// 3. Send a test utterance using chrome.tts.speak().
 	// 4. Try to use the SpeechMonitor to consume the utterance. If it doesn't
 	// consume, then we can assume that the current target is not the correct one.
@@ -190,25 +241,17 @@ func RelevantSpeechMonitor(ctx context.Context, c *chrome.Chrome, tconn *chrome.
 		// creating a SpeechMonitor. If this function returns an error, then we will
 		// close extConn and continue to the next target.
 		candidateMonitor, err := func() (*SpeechMonitor, error) {
-			// Use a poll to connect to the target's background page.
+			// Use a poll to connect to the candidate TTS target.
 			if err := testing.Poll(ctx, func(ctx context.Context) error {
 				var err error
 				extConn, err = c.NewConnForTarget(ctx, chrome.MatchTargetID(t.TargetID))
 				return err
 			}, &testing.PollOptions{Timeout: 10 * time.Second}); err != nil {
-				return nil, errors.Wrap(err, "failed to create a connection to candidate TTS background page")
+				return nil, errors.Wrap(err, "failed to create a connection to candidate TTS target")
 			}
 
-			if extID == ESpeakExtensionID {
-				readyCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-				defer cancel()
-				if err := extConn.WaitForExpr(readyCtx, `typeof chrome !== 'undefined' && Boolean(chrome.ttsEngine && chrome.ttsEngine.onSpeakWithAudioStream)`); err != nil {
-					return nil, errors.Wrap(err, "timed out waiting for the eSpeak TTS service worker to initialize")
-				}
-			} else {
-				if err := extConn.WaitForExpr(ctx, `document.readyState === "complete"`); err != nil {
-					return nil, errors.Wrap(err, "timed out waiting for the TTS engine background page to load")
-				}
+			if err := waitForTargetReady(ctx, extConn, extID); err != nil {
+				return nil, err
 			}
 
 			// Create SpeechMonitor.
@@ -221,7 +264,7 @@ func RelevantSpeechMonitor(ctx context.Context, c *chrome.Chrome, tconn *chrome.
 		}()
 
 		if err != nil {
-			testing.ContextLog(ctx, "skipping background page with ID ", t.TargetID, " for reason: ", err)
+			testing.ContextLog(ctx, "skipping target with ID ", t.TargetID, " for reason: ", err)
 			if extConn != nil {
 				extConn.Close()
 			}
@@ -245,7 +288,7 @@ func RelevantSpeechMonitor(ctx context.Context, c *chrome.Chrome, tconn *chrome.
 
 			return nil
 		}(); err != nil {
-			testing.ContextLog(ctx, "skipping background page with ID ", t.TargetID, " for reason: ", err)
+			testing.ContextLog(ctx, "skipping target with ID ", t.TargetID, " for reason: ", err)
 			candidateMonitor.Close()
 			continue
 		}
@@ -255,7 +298,7 @@ func RelevantSpeechMonitor(ctx context.Context, c *chrome.Chrome, tconn *chrome.
 		return candidateMonitor, nil
 	}
 
-	return nil, errors.New("failed to connect to a TTS background page and create a speech monitor")
+	return nil, errors.New("failed to connect to a TTS target and create a speech monitor")
 }
 
 // newSpeechMonitor connects to a TTS extension, specified by conn and engineData, and
@@ -268,13 +311,12 @@ func newSpeechMonitor(ctx context.Context, conn *chrome.Conn, engineData EngineD
 	return &SpeechMonitor{conn}, nil
 }
 
-// Eval evaluates JavaScript in the context of the background page represented
-// by sm.conn.
+// Eval evaluates JavaScript in the context of the target represented by sm.conn.
 func (sm *SpeechMonitor) Eval(ctx context.Context, expr string, out interface{}) error {
 	return sm.conn.Eval(ctx, expr, out)
 }
 
-// Close closes the connection to the TTS extension's background page.
+// Close closes the connection to the TTS extension's target.
 func (sm *SpeechMonitor) Close() error {
 	return sm.conn.Close()
 }
@@ -452,7 +494,7 @@ func NewOptionsVoiceExpectation(utterance, lang, voiceName string) OptionsExpect
 }
 
 // Consume ensures that the expectations were spoken by the TTS engine. It also
-// consumes all utterances accumulated in TTS extension's background page.
+// consumes all utterances accumulated in the TTS extension's target.
 // For each expectation we:
 // 1. Shift the next spoken utterance off of testUtterances. This ensures that
 // we never compare against stale utterances; a spoken utterance is either
@@ -506,16 +548,12 @@ func PressKeysAndConsumeExpectations(ctx context.Context, sm *SpeechMonitor, key
 	return nil
 }
 
-// startAccumulatingUtterances injects JavaScript into conn's background
-// page to accumulate spoken utterances. This function only supports the Google
+// startAccumulatingUtterances injects JavaScript into conn's target to
+// accumulate spoken utterances. This function only supports the Google
 // TTS and eSpeak TTS engines. If engineData.UseOnSpeakWithAudioStream is true,
 // then we will listen to onSpeakWithAudioStream when accumulating utterances.
 // Otherwise, we will listen to onSpeak.
 func startAccumulatingUtterances(ctx context.Context, conn *chrome.Conn, engineData EngineData) error {
-	extID := engineData.ExtID
-	if extID != GoogleTTSExtensionID && extID != ESpeakExtensionID {
-		return errors.Errorf("could not inject JavaScript into the background page of extension with id, %s, since it doesn't match the Google TTS or eSpeak extension ID", extID)
-	}
 	if engineData.UseOnSpeakWithAudioStream {
 		return conn.Eval(ctx, `
 			if (!self.testUtterances) {
@@ -526,17 +564,21 @@ func startAccumulatingUtterances(ctx context.Context, conn *chrome.Conn, engineD
 	}
 
 	// Google TTS has a built-in member that can be modified to signal that this
-	// is a Tast test. Once window.testUtterances is defined and isTastTest_ is
-	// set to true, Google TTS will begin populating window.testUtterances with
-	// utterance data.
+	// is a Tast test. Once testUtterances is defined and isTastTest_ is set to
+	// true, Google TTS populates window.testUtterances inside synthesize().
+	// Because window is undefined in MV3 service workers, alias globalThis.window
+	// to globalThis before setting isTastTest_ so synthesize() records utterances
+	// without modifying the shipped Google TTS extension bundle.
 	return conn.Eval(ctx, `
-	if (!window.testUtterances) {
-    window.testUtterances = [];
-  }
-
-  if (!window.engine.isTastTest_) {
-    window.engine.isTastTest_ = true;
-  }
+	if (typeof globalThis.window === 'undefined') {
+		globalThis.window = globalThis;
+	}
+	if (!globalThis.testUtterances) {
+		globalThis.testUtterances = [];
+	}
+	if (!globalThis.engine.isTastTest_) {
+		globalThis.engine.isTastTest_ = true;
+	}
 `, nil)
 }
 
