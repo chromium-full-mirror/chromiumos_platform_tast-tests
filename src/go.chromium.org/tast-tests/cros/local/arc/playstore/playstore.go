@@ -120,9 +120,9 @@ func FindAndDismissPrompts(ctx context.Context, d *ui.Device) error {
 		installAppsFromDeviceText = "Install apps from your devices"
 		internalProblemText       = "There.s an internal problem with your device.*"
 		itemNotFoundText          = ".*item.*could not be found.*"
-		discountOfPlayPassText    = "Get .* off Play Pass"
-		trialOfPlayPassText       = "Get a 1-month trial of Google Play Pass"
-		tryGooglePlayText         = "Try Google Play.*"
+		discountOfPlayPassText    = "Get .* off Play[ \u00a0]Pass"
+		trialOfPlayPassText       = "Get a .* trial of Google[ \u00a0]Play[ \u00a0]Pass"
+		tryGooglePlayPassText     = "Try Google[ \u00a0]Play[ \u00a0]Pass.*"
 		stayInLoopText            = "Want to stay in the loop.*"
 		playPointsText            = "Introducing Google Play Points"
 
@@ -166,7 +166,7 @@ func FindAndDismissPrompts(ctx context.Context, d *ui.Device) error {
 		// Press "Not now" to dismiss if the dialog of "Get a 1-month trial of Google Play Pass" pops up.
 		{trialOfPlayPassText, notNowButtonText},
 		// Press "Not now" to dismiss if the dialog of "Try Google Play Pass" pops up.
-		{tryGooglePlayText, notNowButtonText},
+		{tryGooglePlayPassText, notNowButtonText},
 		// Press "Not now" to dismiss if the dialog of "Want to stay in the loop?" pops up.
 		{stayInLoopText, notNowButtonText},
 		// Press "Not now" to dismiss if the dialog of "Play more and spend less with Play Pass" pops up.
