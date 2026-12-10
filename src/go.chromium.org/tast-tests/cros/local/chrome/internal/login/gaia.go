@@ -338,6 +338,11 @@ func performGAIALoginAttempt(ctx context.Context, cfg *config.Config, sess *driv
 		usernameGoneExpr += ` || (` + gaiaRetryErrorReasonExpr + `) !== ''`
 	}
 	if waitErr := gaiaConn.WaitForExprWithTimeout(ctx, usernameGoneExpr, time.Minute); waitErr != nil {
+		if prefix, rest, ok := strings.Cut(waitErr.Error(), "; last error follows: "); ok && strings.HasSuffix(rest, "is false") {
+			// Avoid including overly verbose JS expressions in error messages when
+			// a simple JS condition evaluates to false.
+			waitErr = errors.New(prefix)
+		}
 		if ctx.Err() != nil {
 			return errors.Wrap(waitErr, "failed to wait for username screen to go away")
 		}
