@@ -36,16 +36,6 @@ const (
 	milestoneKey   = "CHROMEOS_RELEASE_CHROME_MILESTONE"
 )
 
-// ComponentType represents the VM component type.
-type ComponentType int
-
-const (
-	// ComponentUpdater indicates that the live component should be fetched from the component updater service.
-	ComponentUpdater ComponentType = iota
-	// StagingComponent indicates that the current staging component should be fetched from the GS component testing bucket.
-	StagingComponent
-)
-
 // MountComponent mounts a component image from the provided image path.
 func MountComponent(ctx context.Context, image string) error {
 	ctx, st := timing.Start(ctx, "mount_component")
