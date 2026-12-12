@@ -196,14 +196,26 @@ func VerifyFaceGazeAssetsInstalled(ctxt context.Context) error {
 
 // VerifySodaInstalled checks if dlc libsoda and libsoda-model-en-us are installed.
 func VerifySodaInstalled(ctx context.Context) error {
+	return VerifySodaLanguageInstalled(ctx, "en-us")
+}
+
+// VerifySodaLanguageInstalled checks if dlc libsoda and the language pack dlc
+// matching dlcLocale (for example "en-us" or "ja-jp") are installed.
+func VerifySodaLanguageInstalled(ctx context.Context, dlcLocale string) error {
+	if dlcLocale == "" {
+		return errors.New("dlcLocale must not be empty")
+	}
 	const templateMnt = "/run/imageloader/%s/package/root"
 
 	// TODO(b/261775478): Figure out why "--list" flakes.
-	for _, id := range []string{"libsoda", "libsoda-model-en-us*"} {
+	for _, id := range []string{"libsoda", fmt.Sprintf("libsoda-model-%s*", dlcLocale)} {
 		mnt := fmt.Sprintf(templateMnt, id)
-		if matches, err := filepath.Glob(mnt); err != nil || matches == nil {
-			errStr := fmt.Sprintf("dlc %s is not installed", id)
-			return errors.Wrap(err, errStr)
+		matches, err := filepath.Glob(mnt)
+		if err != nil {
+			return errors.Wrapf(err, "failed to check dlc %s", id)
+		}
+		if len(matches) == 0 {
+			return errors.Errorf("dlc %s is not installed", id)
 		}
 	}
 

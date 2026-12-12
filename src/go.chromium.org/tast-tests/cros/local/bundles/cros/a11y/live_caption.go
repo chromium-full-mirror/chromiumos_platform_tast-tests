@@ -8,6 +8,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"regexp"
+	"strings"
 	"time"
 
 	"go.chromium.org/tast-tests/cros/local/a11y"
@@ -24,8 +27,11 @@ import (
 )
 
 type liveCaptionParams struct {
-	fieldTrialConfig      int    // One of chrome.FieldTrialConfig{Enabled,Disabled}.
-	liveTranslateLanguage string // If non empty, the language to set translation to.
+	fieldTrialConfig      int            // One of chrome.FieldTrialConfig{Enabled,Disabled}.
+	liveTranslateLanguage string         // If non empty, the language to set translation to.
+	language              string         // Live Caption BCP-47 language code (e.g. "en-US", "ja-JP").
+	audioFile             string         // Audio file under data/.
+	expectedCaption       *regexp.Regexp // Pattern matched against the caption bubble text.
 }
 
 func init() {
@@ -44,15 +50,37 @@ func init() {
 		Attr:         []string{"group:mainline"},
 		Params: []testing.Param{
 			{
-				Name: "fieldtrial_testing_config_off",
-				Val:  liveCaptionParams{chrome.FieldTrialConfigDisable, ""},
+				Name:      "fieldtrial_testing_config_off",
+				ExtraData: []string{"voice_en_hello.wav"},
+				Val: liveCaptionParams{
+					fieldTrialConfig: chrome.FieldTrialConfigDisable,
+					language:         "en-US",
+					audioFile:        "voice_en_hello.wav",
+					expectedCaption:  regexp.MustCompile(`^Hello$`),
+				},
 			}, {
-				Name: "fieldtrial_testing_config_on",
-				Val:  liveCaptionParams{chrome.FieldTrialConfigEnable, ""},
+				Name:      "fieldtrial_testing_config_on",
+				ExtraData: []string{"voice_en_hello.wav"},
+				Val: liveCaptionParams{
+					fieldTrialConfig: chrome.FieldTrialConfigEnable,
+					language:         "en-US",
+					audioFile:        "voice_en_hello.wav",
+					expectedCaption:  regexp.MustCompile(`^Hello$`),
+				},
+			}, {
+				Name:      "ja_jp",
+				ExtraAttr: []string{"informational"},
+				ExtraData: []string{"voice_ja_hello.wav"},
+				Val: liveCaptionParams{
+					fieldTrialConfig: chrome.FieldTrialConfigEnable,
+					language:         "ja-JP",
+					audioFile:        "voice_ja_hello.wav",
+					// df24d2 ja-JP models may emit spaces between kana characters.
+					expectedCaption: regexp.MustCompile(`こ\s*ん\s*に\s*ち\s*は`),
+				},
 			}},
 		Data: []string{
 			"live_caption.html",
-			"voice_en_hello.wav",
 		},
 	})
 }
@@ -68,7 +96,7 @@ func LiveCaption(ctx context.Context, s *testing.State) {
 
 	params := s.Param().(liveCaptionParams)
 
-	cr, err := chrome.New(ctx,
+	chromeOpts := []chrome.Option{
 		chrome.ExtraArgs("--autoplay-policy=no-user-gesture-required"), // Allow media autoplay.
 		chrome.EnableFeatures(
 			"OnDeviceSpeechRecognition",
@@ -77,7 +105,13 @@ func LiveCaption(ctx context.Context, s *testing.State) {
 			"AlwaysUsePreloadedSodaModelEnUsForTesting",
 		),
 		chrome.FieldTrialConfig(params.fieldTrialConfig),
-	)
+	}
+	if params.language != "en-US" {
+		// Force preloaded df24d2 language packs on Conch-capable boards too,
+		// since cnch24d3 packs are not preloaded on test images.
+		chromeOpts = append(chromeOpts, chrome.DisableFeatures("FeatureManagementCrosSodaConchLanguages"))
+	}
+	cr, err := chrome.New(ctx, chromeOpts...)
 	if err != nil {
 		s.Fatal("Failed to start chrome: ", err)
 	}
@@ -93,6 +127,12 @@ func LiveCaption(ctx context.Context, s *testing.State) {
 		s.Fatal("Failed to toggle on live caption: ", err)
 	}
 
+	if params.language != "en-US" {
+		if err := tconn.Call(ctx, nil, "tast.promisify(chrome.settingsPrivate.setPref)", "accessibility.captions.live_caption_language", params.language); err != nil {
+			s.Fatalf("Failed to set live caption language to %q: %v", params.language, err)
+		}
+	}
+
 	// if asked to test live translate, do so.
 	defer faillog.DumpUITreeWithScreenshotOnError(ctx, s.OutDir(), s.HasError, cr, "live translate ui tree")
 	if params.liveTranslateLanguage != "" {
@@ -101,9 +141,12 @@ func LiveCaption(ctx context.Context, s *testing.State) {
 		}
 	}
 
-	// Wait until dlc libsoda and libsoda-model-en-us are installed.
-	if err := testing.Poll(ctx, a11y.VerifySodaInstalled, &testing.PollOptions{Timeout: 2 * time.Minute, Interval: 10 * time.Second}); err != nil {
-		s.Fatal("Failed to wait for libsoda dlc to be installed: ", err)
+	dlcLocale := strings.ToLower(params.language)
+	// Wait until dlc libsoda and the language pack dlc are installed.
+	if err := testing.Poll(ctx, func(ctx context.Context) error {
+		return a11y.VerifySodaLanguageInstalled(ctx, dlcLocale)
+	}, &testing.PollOptions{Timeout: 2 * time.Minute, Interval: 10 * time.Second}); err != nil {
+		s.Fatalf("Failed to wait for libsoda and %s dlc to be installed: %v", dlcLocale, err)
 	}
 
 	// No need for loud volume for this test. Turn it down for more comfortable local debugging.
@@ -118,7 +161,8 @@ func LiveCaption(ctx context.Context, s *testing.State) {
 	}
 
 	// Open the test page and play the audio.
-	conn, err := cr.NewConn(ctx, server.URL+"/live_caption.html")
+	pageURL := server.URL + "/live_caption.html?audio=" + url.QueryEscape(params.audioFile)
+	conn, err := cr.NewConn(ctx, pageURL)
 	if err != nil {
 		s.Fatal("Failed to open test web page: ", err)
 	}
@@ -128,7 +172,7 @@ func LiveCaption(ctx context.Context, s *testing.State) {
 	audioPlayButton := nodewith.Name("play").Role(role.Button)
 	audioPauseButton := nodewith.Name("pause").Role(role.Button)
 	liveCaptionBubble := nodewith.ClassName("CaptionBubbleFrameView")
-	liveCaptionContent := nodewith.Name("Hello").Role(role.StaticText)
+	liveCaptionContent := nodewith.NameRegex(params.expectedCaption).Role(role.StaticText)
 
 	if err := testing.Poll(ctx, func(ctx context.Context) error {
 		if err := uiauto.Combine("Play the audio",

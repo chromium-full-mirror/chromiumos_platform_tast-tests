@@ -6,10 +6,12 @@ package a11y
 
 import (
 	"context"
+	"sort"
 	"strings"
 	"time"
 
 	"go.chromium.org/tast-tests/cros/local/dlc"
+	"go.chromium.org/tast-tests/cros/local/upstart"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/testing"
 )
@@ -30,7 +32,7 @@ const (
 func init() {
 	testing.AddFixture(&testing.Fixture{
 		Name: SodaDLCInstalled,
-		Desc: "Purges libsoda and libsoda-model-en-us DLCs after test",
+		Desc: "Purges libsoda and libsoda-model-* DLCs after test",
 		Contacts: []string{
 			"ml-service-team@google.com",
 			"amoylan@google.com",
@@ -65,8 +67,8 @@ type sodaDLCFixture struct {
 }
 
 func (f *sodaDLCFixture) SetUp(ctx context.Context, s *testing.FixtState) interface{} {
-	// We don't download SODA DLCs here because libsoda-model-en-us has a variable suffix.
-	// The test itself is expected to trigger implicit download.
+	// We don't download SODA DLCs here because libsoda-model-* DLC ids have a
+	// variable suffix. The test itself is expected to trigger implicit download.
 	// We purge them here to ensure a clean state before the test starts.
 	if err := purgeSodaDLCs(ctx); err != nil {
 		s.Fatal("Failed to purge SODA DLCs in SetUp: ", err)
@@ -79,11 +81,25 @@ func purgeSodaDLCs(ctx context.Context) error {
 	if err != nil {
 		return errors.Wrap(err, "failed to list DLCs")
 	}
+	var sodaDLCs []string
 	for id := range dlcMap {
-		if id == "libsoda" || strings.HasPrefix(id, "libsoda-model-en-us") {
-			if err := dlc.Purge(ctx, id); err != nil {
-				return errors.Wrapf(err, "failed to purge DLC %s", id)
-			}
+		if id == "libsoda" || strings.HasPrefix(id, "libsoda-model-") {
+			sodaDLCs = append(sodaDLCs, id)
+		}
+	}
+	if len(sodaDLCs) == 0 {
+		return nil
+	}
+	sort.Strings(sodaDLCs)
+	// Stop ml-service before purging so no SodaModel worker holds an open
+	// mount on a SODA DLC (which causes LV removal to fail on LVM boards).
+	// ml-service is D-Bus activated and restarts automatically on next use.
+	if err := upstart.StopJob(ctx, "ml-service", upstart.WithArg("TASK", "mojo_service")); err != nil {
+		return errors.Wrap(err, "failed to stop ml-service before purging SODA DLCs")
+	}
+	for _, id := range sodaDLCs {
+		if err := dlc.Purge(ctx, id); err != nil {
+			return errors.Wrapf(err, "failed to purge DLC %s", id)
 		}
 	}
 	return nil

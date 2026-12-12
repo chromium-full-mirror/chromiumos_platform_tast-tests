@@ -2,5 +2,11 @@
 <meta charset="utf-8">
 <title>Audio Playback For Live Caption</title>
 <body>
-<audio src="voice_en_hello.wav" type="audio/wav" id="audio" controls>
+<audio type="audio/wav" id="audio" controls>
 </audio>
+<script>
+const audio = new URLSearchParams(location.search).get('audio');
+if (audio) {
+  document.getElementById('audio').src = audio;
+}
+</script>
