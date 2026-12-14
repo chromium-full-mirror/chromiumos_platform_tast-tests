@@ -15,31 +15,14 @@ import (
 func init() {
 	chromeQuickMetricsCollectionArg := "--external-metrics-collection-interval=1"
 
-	// Sets version to "unknown" to ensure smart dim uses builtin model.
-	chromeSmartDimBuiltinModelArg := "--enable-features=SmartDimExperimentalComponent:smart_dim_experimental_version/unknown"
-
 	testing.AddFixture(&testing.Fixture{
-		Name:     "chromeFastHistograms",
-		Desc:     "Logged into a user session and enabled quick metrics collection for fast histogram validation",
-		Contacts: []string{"chrome-knowledge-eng@google.com"},
+		Name:         "chromeFastHistograms",
+		Desc:         "Logged into a user session and enabled quick metrics collection for fast histogram validation",
+		Contacts:     []string{"chrome-knowledge-eng@google.com"},
+		BugComponent: "b:1361410", // ChromeOS > Platform > System > Core Power
 		Impl: chrome.NewLoggedInFixture(func(ctx context.Context, s *testing.FixtState) ([]chrome.Option, error) {
 			return []chrome.Option{
 				chrome.ExtraArgs(chromeQuickMetricsCollectionArg),
-			}, nil
-		}),
-		SetUpTimeout:    chrome.LoginTimeout,
-		ResetTimeout:    chrome.ResetTimeout,
-		TearDownTimeout: chrome.ResetTimeout,
-	})
-
-	testing.AddFixture(&testing.Fixture{
-		Name:     "chromeFastHistogramsAndBuiltinSmartDimModel",
-		Desc:     "Similar to chromeFastHistograms, plus force chrome to use builtin smart dim models",
-		Contacts: []string{"chrome-knowledge-eng@google.com"},
-		Impl: chrome.NewLoggedInFixture(func(ctx context.Context, s *testing.FixtState) ([]chrome.Option, error) {
-			return []chrome.Option{
-				chrome.ExtraArgs(chromeQuickMetricsCollectionArg),
-				chrome.ExtraArgs(chromeSmartDimBuiltinModelArg),
 			}, nil
 		}),
 		SetUpTimeout:    chrome.LoginTimeout,
