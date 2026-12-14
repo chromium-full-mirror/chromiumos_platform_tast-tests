@@ -46,12 +46,11 @@ func init() {
 		LifeCycleStage: testing.LifeCycleInDevelopment,
 		Desc:           "Verifies that network packet capture works, and various options function properly",
 		Contacts: []string{
-			"edgar.change@cienet.com",
+			"edgar.chang@cienet.com",
 			"chromeos-connectivity-cienet-external@google.com",
 		},
-		BugComponent: "b:1318544", // ChromeOS > Software > System Services > Connectivity > General
-		// TODO(b/542029943): Re-enable once the test is stable.
-		// Attr:         []string{"group:wificell", "wificell_e2e_unstable"},
+		BugComponent:    "b:1318544", // ChromeOS > Software > System Services > Connectivity > General
+		Attr:            []string{"group:wificell", "wificell_e2e_unstable"},
 		VariantCategory: `{"name": "WifiBtChipset_Soc_Kernel"}`,
 		TestBedDeps:     []string{tbdep.Wificell, tbdep.WifiStateNormal, tbdep.BluetoothStateNormal, tbdep.PeripheralWifiStateWorking},
 		Fixture:         wificell.FixtureID(wificell.TFFeaturesEnroll),
@@ -63,7 +62,21 @@ func init() {
 		},
 		SoftwareDeps: []string{"chrome"},
 		// Qualcomm WiFi chipsets on Chromebook don't support monitor mode. (b/340125661)
-		HardwareDeps: hwdep.D(hwdep.WifiNotQualcomm()),
+		// MediaTek MT792x monitor mode doesn't deliver RX data frames. (b/366337725)
+		// Intel BE200 and Marvell 88W8897 never get the packet capture
+		// notification, so they fail 100% on wificell as well. (b/585151700)
+		HardwareDeps: hwdep.D(
+			hwdep.WifiNotQualcomm(),
+			hwdep.SkipOnWifiDevice(
+				hwdep.MediaTekMT7920PCIE,
+				hwdep.MediaTekMT7921PCIE,
+				hwdep.MediaTekMT7921SDIO,
+				hwdep.MediaTekMT7922PCIE,
+				hwdep.MediaTekMT7925PCIE,
+				hwdep.IntelBE200,
+				hwdep.Marvell88w8897SDIO,
+			),
+		),
 		// This test contains 3 sub-tests, each of which is allocated 2 minutes of RPC streaming time.
 		// Five minutes (the default timeout for remote tests) of runtime is reserved for the remaining test steps.
 		// Five minutes is reserved for the enrollment.
