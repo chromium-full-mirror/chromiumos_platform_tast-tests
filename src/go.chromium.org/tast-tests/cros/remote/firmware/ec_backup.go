@@ -53,12 +53,15 @@ type BackupState struct {
 	remoteTempDir         string
 	dut                   *dut.DUT
 	ShouldRestoreFirmware bool
+	origDisableSync       bool
+	needClearDisableSync  bool
+	needColdResetRestore  bool
 	backupPath            string
 }
 
 // Close cleans up the BackupState. You must call this as a defer immediately after BackupECFirmware.
 func (bs *BackupState) Close(ctx context.Context, h *Helper) (retErr error) {
-	if bs.ShouldRestoreFirmware {
+	if bs.ShouldRestoreFirmware || bs.needClearDisableSync || bs.needColdResetRestore {
 		retErr = bs.Restore(ctx, h)
 	}
 	err := bs.dut.Conn().CommandContext(ctx, "rm", "-rf", bs.remoteTempDir).Run(ssh.DumpLogOnError)
@@ -74,6 +77,12 @@ func (bs *BackupState) RemoteTempDir() string {
 }
 
 func waitForReboot(ctx context.Context, bootID string, h *Helper, opts ...WaitConnectOption) error {
+	timeout := 2 * time.Minute
+	if h.Config != nil {
+		if cfgTimeout := h.Config.DelayRebootToPing + h.Config.SoftwareSyncUpdate; cfgTimeout > timeout {
+			timeout = cfgTimeout
+		}
+	}
 	wcOpts := append([]WaitConnectOption{ResetEthernetDongle}, opts...)
 	return testing.Poll(ctx, func(ctx context.Context) error {
 		if err := h.WaitConnect(ctx, wcOpts...); err != nil {
@@ -91,14 +100,17 @@ func waitForReboot(ctx context.Context, bootID string, h *Helper, opts ...WaitCo
 
 		return nil
 	}, &testing.PollOptions{
-		Timeout:  2 * time.Minute,
+		Timeout:  timeout,
 		Interval: 2 * time.Second,
 	})
 }
 
 const (
-	reECHashDigest   = `Digest:\s+(\([^)]+\)|[0-9a-f]{64})`
-	reECHashNotFound = `(Command 'hash'|hash: command) not found( or ambiguous)?`
+	reECHashDigest     = `Digest:\s+(\([^)]+\)|[0-9a-f]{64})`
+	reECHashNotFound   = `(Command 'hash'|hash: command) not found( or ambiguous)?`
+	reGSCBootMode      = `boot_mode\s*:\s*\S+`
+	reGSCECCommError   = `(Access Denied|Ccd Access|CCD is not opened|Could not corrupt EC hash|Command 'ec_comm' (not found|failed:[^\r\n]*)|Command returned error \d+|Parameter \d+ invalid|Wrong number of params|Invalid argument|Not Found|Param(\d|Count))`
+	reGSCECCommCorrupt = `(` + reGSCBootMode + `|` + reGSCECCommError + `)`
 )
 
 var (
@@ -106,7 +118,26 @@ var (
 	ecConsoleHashRe         = regexp.MustCompile(reECHashDigest)
 	ecConsoleHashNotFoundRe = regexp.MustCompile(reECHashNotFound)
 	errECHashCmdNotFound    = errors.New("EC console hash command not found")
+	gscBootModeRe           = regexp.MustCompile(reGSCBootMode)
 )
+
+func checkGSCECCommCorruptOutput(out [][]string) error {
+	if len(out) == 0 || len(out[0]) == 0 {
+		return errors.New("empty GSC ec_comm corrupt output")
+	}
+	if !gscBootModeRe.MatchString(out[0][0]) {
+		return errors.Errorf("GSC ec_comm corrupt failed: %s", strings.TrimSpace(out[0][0]))
+	}
+	return nil
+}
+
+func corruptGSCECHash(ctx context.Context, s *servo.Servo) error {
+	out, err := s.RunGSCCommandGetOutput(ctx, "ec_comm corrupt", []string{reGSCECCommCorrupt})
+	if err != nil {
+		return errors.Wrap(err, "running GSC ec_comm corrupt")
+	}
+	return checkGSCECCommCorruptOutput(out)
+}
 
 func readECRWHashInfoOnDUT(ctx context.Context, d *dut.DUT) (*hashinfo, error) {
 	ec := NewECTool(d, ECToolNameMain)
@@ -300,11 +331,22 @@ func ecSectionMatches(ctx context.Context, d *dut.DUT, currPath, backupPath, wor
 // is enabled in GBB flags, Restore avoids writing EC_RW directly and instead
 // only restores WP_RO in-place (if WP_RO changed) and cold-reboots so AP EC
 // software sync restores EC_RW.
-func (bs *BackupState) Restore(ctx context.Context, h *Helper) error {
+func (bs *BackupState) Restore(ctx context.Context, h *Helper) (retErr error) {
 	if !bs.dut.Connected(ctx) {
 		if err := h.EnsureDUTBooted(ctx); err != nil {
 			return errors.Wrap(err, "ensuring DUT booted before EC restore")
 		}
+	}
+
+	if bs.needClearDisableSync {
+		if !bs.origDisableSync {
+			testing.ContextLog(ctx, "Clearing temporary DISABLE_EC_SOFTWARE_SYNC left by interrupted EC flash")
+			clearSync := fwpb.GBBFlagsState{Clear: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
+			if _, err := fwCommon.ClearAndSetGBBFlags(ctx, bs.dut, &clearSync); err != nil {
+				return errors.Wrap(err, "clearing temporary DISABLE_EC_SOFTWARE_SYNC before EC restore")
+			}
+		}
+		bs.needClearDisableSync = false
 	}
 
 	gbbFlags, gbbErr := fwCommon.GetGBBFlags(ctx, bs.dut)
@@ -316,9 +358,10 @@ func (bs *BackupState) Restore(ctx context.Context, h *Helper) error {
 		if err := h.RequireServo(ctx); err == nil {
 			if activeCopy, err := h.Servo.GetString(ctx, servo.ECActiveCopy); err == nil && !strings.HasPrefix(activeCopy, "RW") {
 				testing.ContextLogf(ctx, "EC active copy is %q with software sync enabled; cold-rebooting into RW before checking WP_RO", activeCopy)
-				if err := ms.ModeAwareReboot(ctx, ColdReset); err != nil {
+				if err := ms.ModeAwareReboot(ctx, ColdReset, WaitSoftwareSync); err != nil {
 					return errors.Wrap(err, "cold-rebooting EC into RW")
 				}
+				bs.needColdResetRestore = false
 			}
 		}
 
@@ -349,7 +392,7 @@ func (bs *BackupState) Restore(ctx context.Context, h *Helper) error {
 			return errors.Join(err, shutdown())
 		}
 
-		needReboot := !ecRWMatches
+		needReboot := !ecRWMatches || bs.needColdResetRestore
 		if !wpROMatches {
 			testing.ContextLog(probeCtx, "EC software sync is enabled; restoring only WP_RO via flashrom")
 			if err := h.SetECWriteProtect(probeCtx, false); err != nil {
@@ -364,13 +407,55 @@ func (bs *BackupState) Restore(ctx context.Context, h *Helper) error {
 			return errors.Wrap(err, "shutting down EC flashrom after restore")
 		}
 		if needReboot {
-			testing.ContextLog(ctx, "Cold-rebooting DUT so AP EC software sync restores EC_RW")
-			if err := ms.ModeAwareReboot(ctx, ColdReset); err != nil {
+			testing.ContextLog(ctx, "Cold-rebooting DUT so AP EC software sync restores EC_RW and GSC EC hash")
+			if err := ms.ModeAwareReboot(ctx, ColdReset, WaitSoftwareSync); err != nil {
 				return errors.Wrap(err, "cold-rebooting DUT to sync EC_RW")
 			}
+			bs.needColdResetRestore = false
 		}
 		bs.ShouldRestoreFirmware = false
 		return nil
+	}
+
+	if bs.needColdResetRestore {
+		if gbbErr != nil {
+			return errors.Wrap(gbbErr, "getting GBB flags to repair GSC EC hash")
+		}
+		ms, err := NewModeSwitcher(ctx, h)
+		if err != nil {
+			return errors.Wrap(err, "creating mode switcher to repair GSC EC hash")
+		}
+		// Repair corrupted TPM NV_INDEX_KERNEL Hmir via AP software sync before
+		// flashing bs.backupPath so sync does not overwrite the restored backup.
+		testing.ContextLog(ctx, "Temporarily clearing DISABLE_EC_SOFTWARE_SYNC to repair GSC EC hash")
+		clearSync := fwpb.GBBFlagsState{Clear: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
+		if _, err := fwCommon.ClearAndSetGBBFlags(ctx, bs.dut, &clearSync); err != nil {
+			return errors.Wrap(err, "clearing DISABLE_EC_SOFTWARE_SYNC to repair GSC EC hash")
+		}
+		restoreSync := true
+		defer func() {
+			if !restoreSync {
+				return
+			}
+			restoreCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			if !bs.dut.Connected(restoreCtx) {
+				return
+			}
+			setSync := fwpb.GBBFlagsState{Set: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
+			if _, err := fwCommon.ClearAndSetGBBFlags(restoreCtx, bs.dut, &setSync); err != nil {
+				retErr = errors.Join(retErr, errors.Wrap(err, "restoring DISABLE_EC_SOFTWARE_SYNC after GSC EC hash repair"))
+			}
+		}()
+		if err := ms.ModeAwareReboot(ctx, ColdReset, WaitSoftwareSync); err != nil {
+			return errors.Wrap(err, "cold-rebooting DUT to repair GSC EC hash")
+		}
+		bs.needColdResetRestore = false
+		setSync := fwpb.GBBFlagsState{Set: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
+		if _, err := fwCommon.ClearAndSetGBBFlags(ctx, bs.dut, &setSync); err != nil {
+			return errors.Wrap(err, "restoring DISABLE_EC_SOFTWARE_SYNC after GSC EC hash repair")
+		}
+		restoreSync = false
 	}
 
 	_, _, err := bs.Flash(ctx, h, bs.backupPath)
@@ -380,6 +465,20 @@ func (bs *BackupState) Restore(ctx context.Context, h *Helper) error {
 
 	bs.ShouldRestoreFirmware = false
 	return nil
+}
+
+func (bs *BackupState) flashViaServo(ctx context.Context, h *Helper, imagePath, bootID string) ([]byte, error) {
+	bs.ShouldRestoreFirmware = true
+	hashAfter, err := FlashECViaServo(ctx, h, imagePath)
+	if err != nil {
+		return nil, err
+	}
+	h.PowerOnDUT(ctx)
+	testing.ContextLog(ctx, "Wait for reboot after servo EC flash")
+	if err := waitForReboot(ctx, bootID, h, SkipPDRoleSnk); err != nil {
+		return nil, errors.Wrap(err, "DUT didn't reboot after servo EC flash")
+	}
+	return hashAfter, nil
 }
 
 // flashViaECRO flashes imagePath in-band on ECs that lack EC_FEATURE_EXEC_IN_RAM
@@ -451,15 +550,9 @@ func (bs *BackupState) flashViaECRO(ctx context.Context, h *Helper, imagePath st
 			if err != nil {
 				return nil, nil, errors.Wrap(err, "failed to get bootid")
 			}
-			bs.ShouldRestoreFirmware = true
-			hashAfter, err = FlashECViaServo(ctx, h, imagePath)
+			hashAfter, err = bs.flashViaServo(ctx, h, imagePath, bootID)
 			if err != nil {
 				return nil, nil, err
-			}
-			h.PowerOnDUT(ctx)
-			testing.ContextLog(ctx, "Wait for reboot after servo EC flash")
-			if err := waitForReboot(ctx, bootID, h, SkipPDRoleSnk); err != nil {
-				return nil, nil, errors.Wrap(err, "DUT didn't reboot after servo EC flash")
 			}
 			return hashBefore, hashAfter, nil
 		}
@@ -482,32 +575,37 @@ func (bs *BackupState) flashViaECRO(ctx context.Context, h *Helper, imagePath st
 		}
 	}
 
-	needClearDisableSync := false
+	swSyncEnabled := false
 	if activeCopy != "RO" {
 		prevGBBFlags, err := fwCommon.GetGBBFlags(ctx, bs.dut)
 		if err != nil {
 			return nil, nil, errors.Wrap(err, "getting GBB flags before entering EC RO")
 		}
-		if !fwCommon.GBBFlagsContains(prevGBBFlags, fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC) {
+		swSyncEnabled = !fwCommon.GBBFlagsContains(prevGBBFlags, fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC)
+		if swSyncEnabled {
 			testing.ContextLog(ctx, "Temporarily setting DISABLE_EC_SOFTWARE_SYNC to boot into EC RO")
 			setSync := fwpb.GBBFlagsState{Set: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
 			if _, err := fwCommon.ClearAndSetGBBFlags(ctx, bs.dut, &setSync); err != nil {
 				return nil, nil, errors.Wrap(err, "setting DISABLE_EC_SOFTWARE_SYNC")
 			}
-			needClearDisableSync = true
+			bs.needClearDisableSync = true
 			defer func() {
-				if !needClearDisableSync {
+				if !bs.needClearDisableSync {
 					return
 				}
 				clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 				defer cancel()
-				if !bs.dut.Connected(clearCtx) {
-					return
+				if bs.dut.Connected(clearCtx) {
+					clearSync := fwpb.GBBFlagsState{Clear: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
+					if _, err := fwCommon.ClearAndSetGBBFlags(clearCtx, bs.dut, &clearSync); err != nil {
+						retErr = errors.Join(retErr, errors.Wrap(err, "clearing temporary DISABLE_EC_SOFTWARE_SYNC"))
+					} else {
+						bs.needClearDisableSync = false
+						return
+					}
 				}
-				clearSync := fwpb.GBBFlagsState{Clear: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
-				if _, err := fwCommon.ClearAndSetGBBFlags(clearCtx, bs.dut, &clearSync); err != nil {
-					retErr = errors.Join(retErr, errors.Wrap(err, "clearing temporary DISABLE_EC_SOFTWARE_SYNC"))
-				}
+				// Still set in AP flash; ensure Restore clears it after EnsureDUTBooted.
+				bs.ShouldRestoreFirmware = true
 			}()
 		}
 
@@ -515,8 +613,52 @@ func (bs *BackupState) flashViaECRO(ctx context.Context, h *Helper, imagePath st
 		if err := ms.ModeAwareReboot(ctx, APOffInRO, VerifyECRO); err != nil {
 			return nil, nil, errors.Wrap(err, "rebooting into EC RO")
 		}
-		if err := h.Servo.CheckECActiveCopyMatch(ctx, "RO"); err != nil {
-			return nil, nil, errors.Wrap(err, "EC did not remain in RO after booting")
+		if roErr := h.Servo.CheckECActiveCopyMatch(ctx, "RO"); roErr != nil {
+			// Pre-2023-03 EFS2 EC RO hook_shutdown() jumps to RW on S5 ignoring
+			// STAY_IN_RO (triggered by Intel CSE Lite's G3->S0->S5->S0 reset).
+			// Corrupting GSC's EC hash keeps EC in RO across that reset while
+			// DISABLE_EC_SOFTWARE_SYNC lets the AP boot past NO_BOOT; the final
+			// ColdReset + WaitSoftwareSync restores both EC_RW and Hmir.
+			if bs.needClearDisableSync {
+				hasEFS2, efsErr := NewECTool(bs.dut, ECToolNameMain).HasEFS2(ctx)
+				if efsErr != nil {
+					testing.ContextLogf(ctx, "Failed to check EC_FEATURE_EFS2 (%v); skipping GSC EC hash corruption", efsErr)
+				} else if hasEFS2 {
+					testing.ContextLogf(ctx, "EC did not remain in RO (%v); corrupting GSC EC hash and retrying APOffInRO", roErr)
+					if corruptErr := corruptGSCECHash(ctx, h.Servo); corruptErr != nil {
+						testing.ContextLog(ctx, "Failed to corrupt GSC EC hash: ", corruptErr)
+					} else {
+						bs.ShouldRestoreFirmware = true
+						bs.needColdResetRestore = true
+						if err := ms.ModeAwareReboot(ctx, APOffInRO, VerifyECRO); err != nil {
+							return nil, nil, errors.Wrap(err, "rebooting into EC RO after ec_comm corrupt")
+						}
+						roErr = h.Servo.CheckECActiveCopyMatch(ctx, "RO")
+					}
+				}
+			}
+			if roErr != nil {
+				testing.ContextLogf(ctx, "EC did not remain in RO (%v); falling back to FlashECViaServo", roErr)
+				if bs.needClearDisableSync {
+					clearSync := fwpb.GBBFlagsState{Clear: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
+					if _, err := fwCommon.ClearAndSetGBBFlags(ctx, bs.dut, &clearSync); err != nil {
+						return nil, nil, errors.Wrap(err, "clearing temporary DISABLE_EC_SOFTWARE_SYNC before servo flash fallback")
+					}
+					bs.needClearDisableSync = false
+				}
+				bootID, err := remote_dut.ReadBootID(ctx, bs.dut.Conn())
+				if err != nil {
+					return nil, nil, errors.Wrap(err, "getting bootid before servo flash fallback")
+				}
+				hashAfter, err = bs.flashViaServo(ctx, h, imagePath, bootID)
+				if err != nil {
+					return nil, nil, errors.Wrapf(err, "EC did not remain in RO (%v) and servo flash fallback failed", roErr)
+				}
+				if swSyncEnabled {
+					bs.needColdResetRestore = false
+				}
+				return hashBefore, hashAfter, nil
+			}
 		}
 	}
 
@@ -543,18 +685,21 @@ func (bs *BackupState) flashViaECRO(ctx context.Context, h *Helper, imagePath st
 		return nil, nil, errors.Wrap(err, "reading post-flash EC RW hash")
 	}
 
-	if needClearDisableSync {
+	if bs.needClearDisableSync {
 		testing.ContextLog(ctx, "Clearing temporary DISABLE_EC_SOFTWARE_SYNC before cold reboot")
 		clearSync := fwpb.GBBFlagsState{Clear: []fwpb.GBBFlag{fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC}}
 		if _, err := fwCommon.ClearAndSetGBBFlags(ctx, bs.dut, &clearSync); err != nil {
 			return nil, nil, errors.Wrap(err, "clearing DISABLE_EC_SOFTWARE_SYNC")
 		}
-		needClearDisableSync = false
+		bs.needClearDisableSync = false
 	}
 
 	testing.ContextLog(ctx, "Cold-rebooting DUT after EC_RW flash")
 	if err := ms.ModeAwareReboot(ctx, ColdReset, WaitSoftwareSync); err != nil {
 		return nil, nil, errors.Wrap(err, "cold-rebooting DUT after EC_RW flash")
+	}
+	if swSyncEnabled {
+		bs.needColdResetRestore = false
 	}
 	return hashBefore, hashAfter, nil
 }
@@ -572,19 +717,13 @@ func (bs *BackupState) Flash(ctx context.Context, h *Helper, imagePath string) (
 		return nil, nil, errors.Wrap(err, "checking if DUT loses power on EC reset")
 	}
 	if losesPower {
-		bs.ShouldRestoreFirmware = true
 		hashBefore, err = readECRWHashOnDUT(ctx, bs.dut)
 		if err != nil {
 			return nil, nil, err
 		}
-		hashAfter, err = FlashECViaServo(ctx, h, imagePath)
+		hashAfter, err = bs.flashViaServo(ctx, h, imagePath, bootID)
 		if err != nil {
 			return nil, nil, err
-		}
-		h.PowerOnDUT(ctx)
-		testing.ContextLog(ctx, "Wait for reboot after servo EC flash")
-		if err := waitForReboot(ctx, bootID, h, SkipPDRoleSnk); err != nil {
-			return nil, nil, errors.Wrap(err, "DUT didn't reboot after servo EC flash")
 		}
 		return hashBefore, hashAfter, nil
 	}
@@ -641,6 +780,9 @@ func (bs *BackupState) Flash(ctx context.Context, h *Helper, imagePath string) (
 func BackupECFirmware(ctx context.Context, h *Helper) (*BackupState, error) {
 	backupState := BackupState{
 		dut: h.DUT,
+	}
+	if gbbFlags, err := fwCommon.GetGBBFlags(ctx, h.DUT); err == nil {
+		backupState.origDisableSync = fwCommon.GBBFlagsContains(gbbFlags, fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC)
 	}
 
 	out, err := h.DUT.Conn().CommandContext(ctx, "mktemp", "-d", "-p", "/usr/local/tmp", "-t", "fwimgXXXXXX").Output(ssh.DumpLogOnError)
