@@ -5,11 +5,13 @@
 package gscdevboard
 
 import (
+	"bytes"
 	"context"
-	"encoding/binary"
 	"encoding/hex"
 	"regexp"
 	"time"
+
+	"github.com/google/go-tpm/tpm2"
 
 	"go.chromium.org/tast-tests/cros/common/firmware/ti50"
 	"go.chromium.org/tast-tests/cros/remote/firmware/ti50/fixture"
@@ -26,7 +28,7 @@ var (
 func init() {
 	testing.AddTest(&testing.Test{
 		Func:    GSCBootParam,
-		Desc:    "Verify boot_params_test succeeds",
+		Desc:    "Verify boot_params_test and ReservedMem / versioned_seed checks succeed",
 		Timeout: 30 * time.Second,
 		Contacts: []string{
 			"cros-hwsec@google.com", // CrOS GSC Developers
@@ -40,45 +42,56 @@ func init() {
 	})
 }
 
-// GSCBootParam verifies boot_param_test passes
+func readBootParam(s *testing.State, tpm *utils.TpmHelper) []byte {
+	nh, size, err := nvReadPublic(tpm, bootParams)
+	if err != nil {
+		s.Fatal("NV_ReadPublic failed: ", err)
+	}
+	readCmd := tpm2.NVRead{AuthHandle: ti50.RootPlatformHandle, NVIndex: nh, Size: size}
+	resp, err := readCmd.Execute(tpm)
+	if err != nil {
+		s.Fatal("NV_Read failed: ", err)
+	}
+	if len(resp.Data.Buffer) != int(size) {
+		s.Fatalf("NV_Read returned %d bytes, want %d", len(resp.Data.Buffer), size)
+	}
+	return resp.Data.Buffer
+}
+
+func verifyReservedMemEqual(s *testing.State, phase string, want, got map[string][]byte) {
+	for compat, blob := range want {
+		if !bytes.Equal(blob, got[compat]) {
+			s.Fatalf("ReservedMem %s changed %s", compat, phase)
+		}
+	}
+}
+
+func verifyReservedMemAfterTpmReset(s *testing.State, before, after map[string][]byte) {
+	for compat, blob := range before {
+		same := bytes.Equal(blob, after[compat])
+		if compat == utils.BootParamVersionedSeedCompat && !same {
+			s.Fatalf("%s changed across TPM Reset", compat)
+		} else if compat != utils.BootParamVersionedSeedCompat && same {
+			s.Fatalf("%s did not rotate across TPM Reset", compat)
+		}
+	}
+}
+
+// GSCBootParam verifies boot_param_test passes and validates ReservedMem
+// (including seed persistence across S3 and rotation on TPM Reset).
 func GSCBootParam(ctx context.Context, s *testing.State) {
 	b := utils.NewDevboardHelper(s, s.FixtValue().(*fixture.Value))
 	i := ti50.MustOpenCrOSImage(ctx, b, s, b.TestbedType)
 	defer i.Close(ctx)
-
-	th := utils.FirmwareTestingHelper{FirmwareTestingHelperDelegate: s}
 
 	// Reserve 15 seconds after tpm startup for test
 	tpmCtx, cancel := ctxutil.Shorten(ctx, 15*time.Second)
 	defer cancel()
 
 	tpm := b.ResetAndTpmStartupForBus(tpmCtx, i, ti50.TpmBusSpi, ti50.CCDModeOn, ti50.FfClamshell)
-	th.MustSucceed(i.WaitUntilBooted(ctx), "GSC revives after reboot")
-
-	// Startup Clear
-	hexdata, err := tpm.OpenTitanToolTpmCommand("execute-command", "--hexdata", "80010000000c000001440000")
-	if err != nil {
-		s.Fatal("Error startup: ", err)
-	}
-
-	// Read Boot param bin size
-	hexdata, err = tpm.OpenTitanToolTpmCommand("execute-command", "--hexdata", "80010000000e00000169013fff0a")
-	if err != nil {
-		s.Fatal("Error read boot param size: ", err)
-	}
-	// 22 is the offset to bin data size
-	binSize := binary.BigEndian.Uint32(hexdata[22 : 22+4])
-
-	// Read Boot param data
-	hexdata, err = tpm.OpenTitanToolTpmCommand("execute-command", "--hexdata", "8002000000230000014e4000000c013fff0a0000000940000009000000000004370000")
-	if err != nil {
-		s.Fatal("Error read boot param data: ", err)
-	}
-	// 16 is the offset to bin data
-	bootParamBin := hexdata[16 : 16+binSize]
+	bootParamBin := readBootParam(s, tpm)
 
 	output, dice, testMs, err := b.BootParamTest(ctx, bootParamBin, true, true)
-
 	if err != nil {
 		s.Fatal("boot_param_test error: ", err)
 	}
@@ -90,4 +103,38 @@ func GSCBootParam(ctx context.Context, s *testing.State) {
 	if successRE.FindSubmatch(output) == nil {
 		s.Fatal("boot_param_test unsuccessful")
 	}
+
+	rm1, err := utils.ParseBootParamReservedMem(bootParamBin)
+	if err != nil {
+		s.Fatal("Failed to validate ReservedMem: ", err)
+	}
+	s.Logf("ReservedMem versioned_seed: %s", hex.EncodeToString(rm1[utils.BootParamVersionedSeedCompat]))
+
+	// A second read within the same boot must return identical ReservedMem blobs
+	// (raw BootParam bytes differ because the DICE ECDSA signature uses a fresh nonce).
+	rm2, err := utils.ParseBootParamReservedMem(readBootParam(s, tpm))
+	if err != nil {
+		s.Fatal("Failed to validate second ReservedMem read: ", err)
+	}
+	verifyReservedMemEqual(s, "within the same boot", rm1, rm2)
+
+	// Across AP S3 (Shutdown(STATE) -> PLT_RST -> Startup(STATE)), all four
+	// ReservedMem seeds must survive unchanged.
+	b.SimulateApS3(ctx, tpm)
+	rmS3, err := utils.ParseBootParamReservedMem(readBootParam(s, tpm))
+	if err != nil {
+		s.Fatal("Failed to validate post-S3 ReservedMem: ", err)
+	}
+	verifyReservedMemEqual(s, "across AP S3", rm1, rmS3)
+
+	// Across a TPM Reset (AP reboot: PLT_RST pulse + Startup(CLEAR), GSC keeps
+	// running), versioned_seed must persist unchanged while per-boot seeds rotate.
+	b.GpioSet(ctx, ti50.GpioTi50PltRstL, false)
+	b.GpioSet(ctx, ti50.GpioTi50PltRstL, true)
+	b.WaitForTpmStartup(ctx, tpm)
+	rmReset, err := utils.ParseBootParamReservedMem(readBootParam(s, tpm))
+	if err != nil {
+		s.Fatal("Failed to validate post-reset ReservedMem: ", err)
+	}
+	verifyReservedMemAfterTpmReset(s, rm1, rmReset)
 }
