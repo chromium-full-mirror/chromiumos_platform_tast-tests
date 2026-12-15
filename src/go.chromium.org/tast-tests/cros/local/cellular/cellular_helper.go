@@ -366,6 +366,14 @@ func (h *Helper) EnsureDefaultService(ctx context.Context) (*shill.Service, erro
 
 // Enable calls Manager.EnableTechnology(cellular) and returns true if the enable succeeded, or an error otherwise.
 func (h *Helper) Enable(ctx context.Context) (time.Duration, error) {
+	return h.EnableWithTimeout(ctx, defaultTimeout)
+}
+
+// EnableWithTimeout is like Enable, but waits up to timeout for each of the
+// Device's Powered and Scanning properties, after waiting for cellular to be
+// enabled. Use it when the modem takes longer to come up, e.g. when it is
+// powered on from off.
+func (h *Helper) EnableWithTimeout(ctx context.Context, timeout time.Duration) (time.Duration, error) {
 	ctx, st := timing.Start(ctx, "Helper.Enable")
 	defer st.End()
 
@@ -375,10 +383,10 @@ func (h *Helper) Enable(ctx context.Context) (time.Duration, error) {
 	if err := h.WaitForEnabledState(ctx, true); err != nil {
 		return 0, err
 	}
-	if err := h.Device.WaitForProperty(ctx, shillconst.DevicePropertyPowered, true, defaultTimeout); err != nil {
+	if err := h.Device.WaitForProperty(ctx, shillconst.DevicePropertyPowered, true, timeout); err != nil {
 		return 0, err
 	}
-	if err := h.Device.WaitForProperty(ctx, shillconst.DevicePropertyScanning, false, defaultTimeout); err != nil {
+	if err := h.Device.WaitForProperty(ctx, shillconst.DevicePropertyScanning, false, timeout); err != nil {
 		return 0, err
 	}
 	return time.Since(start), nil
