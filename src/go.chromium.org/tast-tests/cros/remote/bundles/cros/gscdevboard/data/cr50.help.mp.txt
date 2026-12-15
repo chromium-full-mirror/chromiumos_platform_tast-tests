@@ -6,11 +6,8 @@ ccd
 -ccdblock
 ccdstate
 chan
-dump_nvcache
-dump_nvmem
 ec_comm
 ecrst
-fips
 flog
 gettime
 gpioget
@@ -21,6 +18,7 @@ i2cptpm
 -i2cxfer
 idle
 -panicinfo
+pinmux
 -powerbtn
 rddkeepalive
 -reboot
