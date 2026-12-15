@@ -17,10 +17,8 @@ import (
 const (
 	// GSC opens ccd after 5 power button presses with short unlock
 	expectedShortPressCount = 5
-	// Ti50 pulses EC_RST_L once during CCD open
-	expectedEcRstEventCountTi50 = 2
-	// Cr50 pulses EC_RST_L twice during CCD open
-	expectedEcRstEventCountCr50 = 4
+	// GSC pulses EC_RST_L once during CCD open
+	expectedEcRstEventCount = 2
 	// Try up to 10 power button presses
 	maxTestPressCount = 10
 )
@@ -107,13 +105,10 @@ func GSCOpenAPOff(ctx context.Context, s *testing.State) {
 	config := s.Param().(configOpenAPOff)
 
 	var expectedEcRstDuration time.Duration
-	var expectedEcRstEventCount int
 	if b.TestbedType == ti50.GscH1Shield {
 		expectedEcRstDuration = 5 * time.Millisecond
-		expectedEcRstEventCount = expectedEcRstEventCountCr50
 	} else {
 		expectedEcRstDuration = 10 * time.Millisecond
-		expectedEcRstEventCount = expectedEcRstEventCountTi50
 	}
 
 	s.Logf("Restarting GSC with %s", config.strap)
