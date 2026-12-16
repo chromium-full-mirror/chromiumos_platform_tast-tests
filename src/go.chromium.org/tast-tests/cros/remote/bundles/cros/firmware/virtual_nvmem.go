@@ -188,16 +188,7 @@ func init() {
 				onlyNt:    true,
 			},
 		}, {
-			Name:              "ccd_flags_cr50",
-			ExtraHardwareDeps: hwdep.D(hwdep.HasGSCCr50()),
-			Val: virtualNvmemParam{
-				space:  12,
-				length: 0,
-				status: virtualNvmemReadSuccess,
-			},
-		}, {
-			Name:              "ccd_flags_ti50",
-			ExtraHardwareDeps: hwdep.D(hwdep.HasGSCTi50()),
+			Name: "ccd_flags",
 			Val: virtualNvmemParam{
 				space:    12,
 				length:   2,
