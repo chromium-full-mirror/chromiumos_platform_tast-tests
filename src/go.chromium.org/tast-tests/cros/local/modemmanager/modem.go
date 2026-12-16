@@ -46,28 +46,51 @@ func NewModem(ctx context.Context) (*Modem, error) {
 
 	// It may take 30+ seconds for a Modem object to appear after an Inhibit or
 	// a reset, so poll the managed objects for 60 seconds looking for a Modem.
-	modemPath := dbus.ObjectPath("")
-	if err := testing.Poll(ctx, func(ctx context.Context) (e error) {
-		managed, err := dbusutil.ManagedObjects(ctx, obj)
+	var modemPath dbus.ObjectPath
+	if err := testing.Poll(ctx, func(ctx context.Context) error {
+		path, err := findModemPath(ctx, obj)
 		if err != nil {
-			return errors.Wrap(err, "failed to get ManagedObjects")
+			return err
 		}
-		for iface, paths := range managed {
-			if iface == DBusModemmanagerModemInterface {
-				if len(paths) > 0 {
-					modemPath = paths[0]
-				}
-				break
-			}
+		if path == "" {
+			return errors.New("failed to get Modem path")
 		}
-		if modemPath == dbus.ObjectPath("") {
-			return errors.Wrap(err, "failed to get Modem path")
-		}
-		return nil // success
+		modemPath = path
+		return nil
 	}, &testing.PollOptions{Timeout: 60 * time.Second}); err != nil {
 		return nil, err
 	}
 	return NewModemFromPath(ctx, modemPath)
+}
+
+// IsModemPresent returns whether ModemManager currently exports a Modem.
+// Unlike NewModem, it checks once instead of polling for a Modem to appear.
+// It still waits for the ModemManager service to be on the bus until ctx
+// expires, so a ModemManager that is not running makes it block until then
+// and return an error, rather than report no Modem.
+func IsModemPresent(ctx context.Context) (bool, error) {
+	_, obj, err := dbusutil.ConnectNoTiming(ctx, DBusModemmanagerService, DBusModemmanagerPath)
+	if err != nil {
+		return false, errors.Wrapf(err, "failed to connect to service %s", DBusModemmanagerService)
+	}
+	path, err := findModemPath(ctx, obj)
+	if err != nil {
+		return false, err
+	}
+	return path != "", nil
+}
+
+// findModemPath returns the path of the first Modem exported by ModemManager,
+// or an empty path if there is none.
+func findModemPath(ctx context.Context, obj dbus.BusObject) (dbus.ObjectPath, error) {
+	managed, err := dbusutil.ManagedObjects(ctx, obj)
+	if err != nil {
+		return "", errors.Wrap(err, "failed to get ManagedObjects")
+	}
+	if paths := managed[DBusModemmanagerModemInterface]; len(paths) > 0 {
+		return paths[0], nil
+	}
+	return "", nil
 }
 
 // getSimpleModem creates a PropertyHolder for the SimpleModem object.
