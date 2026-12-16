@@ -17,13 +17,14 @@ import (
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/faillog"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/nodewith"
+	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/role"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/vctray"
 
 	"go.chromium.org/tast/core/testing"
 )
 
 var (
-	liveCaptionBubble = nodewith.ClassName("CaptionBubbleFrameView")
+	liveCaptionBubble = nodewith.HasClass("CaptionBubble").Role(role.Dialog)
 )
 
 func init() {

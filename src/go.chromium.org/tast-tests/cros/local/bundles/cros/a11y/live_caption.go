@@ -171,7 +171,7 @@ func LiveCaption(ctx context.Context, s *testing.State) {
 
 	audioPlayButton := nodewith.Name("play").Role(role.Button)
 	audioPauseButton := nodewith.Name("pause").Role(role.Button)
-	liveCaptionBubble := nodewith.ClassName("CaptionBubbleFrameView")
+	liveCaptionBubble := nodewith.HasClass("CaptionBubble").Role(role.Dialog)
 	liveCaptionContent := nodewith.NameRegex(params.expectedCaption).Role(role.StaticText)
 
 	if err := testing.Poll(ctx, func(ctx context.Context) error {

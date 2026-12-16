@@ -17,7 +17,7 @@ import (
 )
 
 var (
-	liveCaptionBubble  = nodewith.ClassName("CaptionBubbleFrameView")
+	liveCaptionBubble  = nodewith.HasClass("CaptionBubble").Role(role.Dialog)
 	liveCaptionContent = nodewith.Name("Hello").Role(role.StaticText)
 )
 

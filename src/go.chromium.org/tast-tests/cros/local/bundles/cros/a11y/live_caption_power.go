@@ -102,7 +102,7 @@ func LiveCaptionPower(ctx context.Context, s *testing.State) {
 	pageRootWebArea := nodewith.Role(role.RootWebArea).Name(pageTitle)
 	audioPlayButton := nodewith.Name("play").Role(role.Button).Ancestor(pageRootWebArea)
 	audioPauseButton := nodewith.Name("pause").Role(role.Button).Ancestor(pageRootWebArea)
-	liveCaptionBubble := nodewith.ClassName("CaptionBubbleFrameView")
+	liveCaptionBubble := nodewith.HasClass("CaptionBubble").Role(role.Dialog)
 
 	if err := ui.DoDefaultUntil(audioPlayButton, ui.WithTimeout(3*time.Second).WaitUntilExists(audioPauseButton))(ctx); err != nil {
 		s.Fatal("Failed to play the audio: ", err)
