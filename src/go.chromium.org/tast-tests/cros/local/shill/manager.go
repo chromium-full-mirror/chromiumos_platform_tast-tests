@@ -429,7 +429,6 @@ func (m *Manager) DisableTechnologyForTestingWithTimeout(ctx context.Context, te
 		return nil, errors.Wrapf(err, "unable to disable technology: %s", string(technology))
 	}
 	return func(ctx context.Context) {
-		enableRequested := false
 		// Ensure the Enable completes before the test ends so that cleanup will succeed.
 		const interval = 100 * time.Millisecond
 		// Subtract |interval| from enableWaitTime for Timeout so that polling
@@ -439,36 +438,73 @@ func (m *Manager) DisableTechnologyForTestingWithTimeout(ctx context.Context, te
 		if timeout <= 0 {
 			timeout = enableWaitTime
 		}
-		if err := testing.Poll(ctx, func(ctx context.Context) error {
-			//request to enable the technology once after making sure its device(s) is available
-			if !enableRequested {
+		err := pollEnableTechnology(
+			ctx,
+			technology,
+			timeout,
+			interval,
+			func(ctx context.Context) (bool, error) {
 				devs, _, err := m.DevicesByTechnology(ctx, technology)
 				if err != nil {
-					return errors.Wrapf(err, "failed to find devices for %s", string(technology))
+					return false, err
 				}
-				if devs == nil {
-					return errors.New("no devices found")
-				}
-				if err := m.EnableTechnology(ctx, technology); err != nil {
-					return errors.Wrap(err, "failed to enable")
-				}
-				enableRequested = true
-			}
-			enabled, err := m.IsEnabled(ctx, technology)
-			if err != nil {
-				return errors.Wrap(err, "failed to get enabled state")
-			}
-			if !enabled {
-				return errors.New("not enabled")
-			}
-			return nil
-		}, &testing.PollOptions{
-			Timeout:  timeout,
-			Interval: interval,
-		}); err != nil {
+				return len(devs) > 0, nil
+			},
+			func(ctx context.Context) (bool, error) {
+				return m.IsEnabled(ctx, technology)
+			},
+			func(ctx context.Context) error {
+				return m.EnableTechnology(ctx, technology)
+			},
+		)
+		if err != nil {
 			testing.ContextLogf(ctx, "Failed to re-enable technology %s: %v", technology, err)
 		}
 	}, nil
+}
+
+// pollEnableTechnology waits until at least one device for technology is
+// registered in shill, requests enabling it, and verifies the technology
+// reports enabled.
+func pollEnableTechnology(
+	ctx context.Context,
+	technology Technology,
+	timeout, interval time.Duration,
+	hasDevices, isEnabled func(context.Context) (bool, error),
+	enable func(context.Context) error,
+) error {
+	return testing.Poll(ctx, func(ctx context.Context) error {
+		present, err := hasDevices(ctx)
+		if err != nil {
+			return errors.Wrapf(err, "failed to find devices for %s", technology)
+		}
+		if !present {
+			return errors.Errorf("no devices found for %s", technology)
+		}
+		// Always request EnableTechnology before checking isEnabled, and retry
+		// across polls instead of latching once requested. Manager.IsEnabled
+		// returns true if any single device of the technology is enabled or a
+		// device is still mid-disable (enabled_=true, enabled_pending_=false),
+		// while shill treats EnableTechnology on already-enabled devices as a
+		// synchronous idempotent no-op (flushing enabled_persistent_ in
+		// Device::SetEnabledChecked). Retrying also handles the 0-device race
+		// where shill aborts Ethernet/Cellular with DBus.Error.Failed and treats
+		// WiFi as a no-op returning nil.
+		if err := enable(ctx); err != nil {
+			return errors.Wrapf(err, "failed to enable %s", technology)
+		}
+		enabled, err := isEnabled(ctx)
+		if err != nil {
+			return errors.Wrapf(err, "failed to get enabled state for %s", technology)
+		}
+		if !enabled {
+			return errors.Errorf("%s not enabled yet", technology)
+		}
+		return nil
+	}, &testing.PollOptions{
+		Timeout:  timeout,
+		Interval: interval,
+	})
 }
 
 // DevicesByTechnology returns list of Devices and their Properties snapshots of the specified technology.
