@@ -81,18 +81,21 @@ func ShillSuspendResumeAutoconnect(ctx context.Context, s *testing.State) {
 	// Shill documentation shows that autoconnect will only be used if there
 	// is no other service available, so it is necessary to only have
 	// cellular available.
-	if enableFunc, err := helper.Manager.DisableTechnologyForTesting(ctx, shill.TechnologyEthernet); err != nil {
-		s.Fatal("Unable to disable Ethernet (precondition): ", err)
+	// Disable WiFi before Ethernet so LIFO defer order re-enables Ethernet
+	// first on teardown (avoiding delaying SSH recovery if WiFi stalls) and
+	// avoids disabling Ethernet if disabling WiFi fails.
+	if enableFunc, err := helper.Manager.DisableTechnologyForTestingWithTimeout(ctx, shill.TechnologyWifi, shill.EnableWaitTimeAfterSuspend); err != nil {
+		s.Fatal("Unable to disable Wifi (precondition): ", err)
 	} else if enableFunc != nil {
-		newCtx, cancel := ctxutil.Shorten(ctx, shill.EnableWaitTime)
+		newCtx, cancel := ctxutil.Shorten(ctx, shill.EnableWaitTimeAfterSuspend)
 		defer cancel()
 		defer enableFunc(ctx)
 		ctx = newCtx
 	}
-	if enableFunc, err := helper.Manager.DisableTechnologyForTesting(ctx, shill.TechnologyWifi); err != nil {
-		s.Fatal("Unable to disable Wifi (precondition): ", err)
+	if enableFunc, err := helper.Manager.DisableTechnologyForTestingWithTimeout(ctx, shill.TechnologyEthernet, shill.EnableWaitTimeAfterSuspend); err != nil {
+		s.Fatal("Unable to disable Ethernet (precondition): ", err)
 	} else if enableFunc != nil {
-		newCtx, cancel := ctxutil.Shorten(ctx, shill.EnableWaitTime)
+		newCtx, cancel := ctxutil.Shorten(ctx, shill.EnableWaitTimeAfterSuspend)
 		defer cancel()
 		defer enableFunc(ctx)
 		ctx = newCtx
