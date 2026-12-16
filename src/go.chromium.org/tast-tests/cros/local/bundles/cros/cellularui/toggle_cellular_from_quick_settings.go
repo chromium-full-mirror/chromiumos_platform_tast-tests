@@ -31,10 +31,9 @@ func init() {
 		},
 		BugComponent: "b:1578688", // ChromeOS > External > Cienet > Manual Test Automation > Test stabilization
 		SoftwareDeps: []string{"chrome"},
-		// TODO(b/542029943): Re-enable once the test is stable.
-		// Attr:         []string{"group:cellular", "cellular_sim_active", "cellular_carrier_agnostic"},
-		Timeout: 3 * time.Minute,
-		Fixture: "cellularEnforceConnectionLocal",
+		Attr:         []string{"group:cellular", "cellular_sim_active", "cellular_carrier_agnostic"},
+		Timeout:      3 * time.Minute,
+		Fixture:      "cellularEnforceConnectionLocal",
 	})
 }
 
