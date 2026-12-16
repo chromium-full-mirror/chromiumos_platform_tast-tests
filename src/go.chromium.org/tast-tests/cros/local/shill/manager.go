@@ -34,7 +34,14 @@ const (
 
 // Exported constants
 const (
+	// EnableWaitTime is the default time reserved to re-enable a technology
+	// disabled via DisableTechnologyForTesting.
 	EnableWaitTime = 500 * time.Millisecond
+
+	// EnableWaitTimeAfterSuspend is the time reserved to re-enable a technology
+	// after suspend/resume, allowing USB devices such as Ethernet adapters to
+	// re-enumerate and re-register in shill.
+	EnableWaitTimeAfterSuspend = 10 * time.Second
 )
 
 // Manager wraps a Manager D-Bus object in shill.
@@ -393,9 +400,24 @@ func (m *Manager) IsEnabled(ctx context.Context, technology Technology) (bool, e
 // DisableTechnologyForTesting first checks whether |technology| is enabled.
 // If it is enabled, it disables the technology and returns a callback that can
 // be deferred to re-enable the technology when the test completes.
-// (The callback should take a contexted shortened by shill.EnableWaitTime).
-// If the technology is already enabled, no work is done and a nil callback is returned
+// Callers should shorten the context used for the rest of the test by
+// shill.EnableWaitTime (via ctxutil.Shorten) and pass the original unshortened
+// context to the callback.
+// If the technology is already disabled, no work is done and a nil callback is returned.
 func (m *Manager) DisableTechnologyForTesting(ctx context.Context, technology Technology) (func(ctx context.Context), error) {
+	return m.DisableTechnologyForTestingWithTimeout(ctx, technology, EnableWaitTime)
+}
+
+// DisableTechnologyForTestingWithTimeout behaves like DisableTechnologyForTesting,
+// but allows callers (such as suspend/resume tests where USB Ethernet adapters
+// may re-enumerate) to specify how long cleanup waits to re-enable the technology.
+// enableWaitTime must be positive. Callers should shorten the context used for
+// the rest of the test by enableWaitTime (via ctxutil.Shorten) and pass the
+// original unshortened context to the callback.
+func (m *Manager) DisableTechnologyForTestingWithTimeout(ctx context.Context, technology Technology, enableWaitTime time.Duration) (func(ctx context.Context), error) {
+	if enableWaitTime <= 0 {
+		return nil, errors.Errorf("enableWaitTime must be positive, got %v", enableWaitTime)
+	}
 	enabled, err := m.IsEnabled(ctx, technology)
 	if err != nil {
 		return nil, errors.Wrapf(err, "unable to determine enabled state for %s", string(technology))
@@ -410,7 +432,14 @@ func (m *Manager) DisableTechnologyForTesting(ctx context.Context, technology Te
 		enableRequested := false
 		// Ensure the Enable completes before the test ends so that cleanup will succeed.
 		const interval = 100 * time.Millisecond
-		testing.Poll(ctx, func(ctx context.Context) error {
+		// Subtract |interval| from enableWaitTime for Timeout so that polling
+		// completes (and any ContextLogf call finishes) before a cleanup context
+		// with enableWaitTime reserved times out.
+		timeout := enableWaitTime - interval
+		if timeout <= 0 {
+			timeout = enableWaitTime
+		}
+		if err := testing.Poll(ctx, func(ctx context.Context) error {
 			//request to enable the technology once after making sure its device(s) is available
 			if !enableRequested {
 				devs, _, err := m.DevicesByTechnology(ctx, technology)
@@ -421,7 +450,7 @@ func (m *Manager) DisableTechnologyForTesting(ctx context.Context, technology Te
 					return errors.New("no devices found")
 				}
 				if err := m.EnableTechnology(ctx, technology); err != nil {
-					return errors.New("failed to enable")
+					return errors.Wrap(err, "failed to enable")
 				}
 				enableRequested = true
 			}
@@ -434,12 +463,11 @@ func (m *Manager) DisableTechnologyForTesting(ctx context.Context, technology Te
 			}
 			return nil
 		}, &testing.PollOptions{
-			// Subtract |interval| seconds from EnableWaitTime for Timeout so that
-			// this completes or throws an error before a context shortened by
-			// EnableWaitTime times out.
-			Timeout:  EnableWaitTime - interval,
+			Timeout:  timeout,
 			Interval: interval,
-		})
+		}); err != nil {
+			testing.ContextLogf(ctx, "Failed to re-enable technology %s: %v", technology, err)
+		}
 	}, nil
 }
 
