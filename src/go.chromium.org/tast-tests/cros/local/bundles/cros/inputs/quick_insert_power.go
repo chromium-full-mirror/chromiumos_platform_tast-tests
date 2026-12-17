@@ -80,14 +80,14 @@ func QuickInsertPower(ctx context.Context, s *testing.State) {
 	ui := uiauto.New(tconn)
 
 	// Dismiss the first use education dialog.
-	if err := uiauto.Combine("search GIFs",
+	if err := uiauto.Combine("dismiss first-use dialog",
 		keyboard.AccelAction("Search+F"),
-		ui.LeftClick(nodewith.Name("Get started").Role(role.Button).Visible().Onscreen()),
+		ui.LeftClick(nodewith.Name("Got it").Role(role.Button).Visible().Onscreen()),
 		ui.WaitUntilExists(nodewith.HasClass("Quick Insert").Visible().Onscreen()),
 		// Close the window by toggling Quick Insert again
 		keyboard.AccelAction("Search+F"),
 	)(ctx); err != nil {
-		s.Error("Failed dismiss first-use dialog: ", err)
+		s.Fatal("Failed to dismiss first-use dialog: ", err)
 	}
 
 	r := power.NewRecorder(ctx, powerInterval, s.OutDir(), s.TestName())

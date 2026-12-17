@@ -70,7 +70,7 @@ func init() {
 	})
 }
 
-var quickInsertFeatureTourContinueButtonFinder = nodewith.Name("Get started").Role(role.Button).Visible().Onscreen()
+var quickInsertFeatureTourContinueButtonFinder = nodewith.Name("Got it").Role(role.Button).Visible().Onscreen()
 var quickInsertWindowFinder = nodewith.HasClass("Quick Insert").Visible().Onscreen()
 var quickInsertEmojiResultsFinder = nodewith.HasClass("QuickInsertEmojiBarView").Visible().Onscreen()
 var quickInsertGifsButtonFinder = nodewith.Ancestor(quickInsertWindowFinder).HasClass("GifsButton").Visible().Onscreen()
