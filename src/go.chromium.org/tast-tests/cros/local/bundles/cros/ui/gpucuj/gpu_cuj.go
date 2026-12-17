@@ -338,13 +338,13 @@ func runTest(ctx context.Context, cr *chrome.Chrome, tconn *chrome.TestConn, inv
 // SetupPerfTest sets up the environment for a performance test.
 // It disables Wi-Fi, Night Light, and enables Do Not Disturb mode.
 // It returns a cleanup function that should be deferred to restore the original state.
-func SetupPerfTest(ctx context.Context, tconn *chrome.TestConn, name string) (runCleanup func(context.Context) error, retErr error) {
+func SetupPerfTest(ctx context.Context, tconn *chrome.TestConn, name string) (_ func(context.Context) error, retErr error) {
 	var cleanups []func(context.Context) error
 	cleanupCtx := ctx
 	ctx, cancel := ctxutil.Shorten(ctx, 10*time.Second)
 	defer cancel()
 
-	runCleanup = func(ctx context.Context) error {
+	runCleanup := func(ctx context.Context) error {
 		var errs []error
 		for i := len(cleanups) - 1; i >= 0; i-- {
 			if err := cleanups[i](ctx); err != nil {
