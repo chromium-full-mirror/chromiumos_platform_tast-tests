@@ -544,18 +544,22 @@ func (vkbCtx *VirtualKeyboardContext) SelectFromSuggestionIgnoringCase(candidate
 	return vkbCtx.selectFromSuggestionFunc(candidateText, true)
 }
 
-func (vkbCtx *VirtualKeyboardContext) selectFromSuggestionFunc(candidateText string, ignoringCase bool) uiauto.Action {
-	suggestionFinder := KeyFinder.NameRegex(regexp.MustCompile("(word suggestion )?" + candidateText)).HasClass("sk")
+func suggestionFinder(candidateText string, ignoringCase bool) *nodewith.Finder {
+	pattern := `^(word suggestion )?` + regexp.QuoteMeta(candidateText) + `$`
 	if ignoringCase {
-		suggestionFinder = KeyFinder.NameRegex(regexp.MustCompile(`((?i)^` + regexp.QuoteMeta(candidateText) + `$)|((?i)^word suggestion ` + regexp.QuoteMeta(candidateText) + `$)`)).HasClass("sk")
-
+		pattern = `(?i)` + pattern
 	}
+	return KeyFinder.NameRegex(regexp.MustCompile(pattern)).HasClass("sk")
+}
+
+func (vkbCtx *VirtualKeyboardContext) selectFromSuggestionFunc(candidateText string, ignoringCase bool) uiauto.Action {
+	finder := suggestionFinder(candidateText, ignoringCase)
 	opts := testing.PollOptions{Timeout: 3 * time.Second, Interval: 500 * time.Millisecond}
 	ac := vkbCtx.ui.WithPollOpts(opts)
 
 	return uiauto.Combine("wait for suggestion and select",
-		ac.WaitUntilExists(suggestionFinder),
-		vkbCtx.TapNode(suggestionFinder))
+		ac.WaitUntilExists(finder),
+		vkbCtx.TapNode(finder))
 }
 
 // leftClickIfExist returns an action that checks the existence of a node within a short timeout,
@@ -651,9 +655,13 @@ func (vkbCtx *VirtualKeyboardContext) GlideTyping(keys []string, validateResultF
 
 		ui := uiauto.New(vkbCtx.tconn)
 
-		initKeyLoc, err := ui.Location(ctx, KeyByNameIgnoringCase(keys[0]))
-		if err != nil {
-			return errors.Wrap(err, "fail to find the location of first key")
+		keyLocs := make([]*coords.Rect, len(keys))
+		for i, key := range keys {
+			loc, err := ui.Location(ctx, KeyByNameIgnoringCase(key))
+			if err != nil {
+				return errors.Wrapf(err, "fail to find the location of key %q", key)
+			}
+			keyLocs[i] = loc
 		}
 
 		var gestures []uiauto.Action
@@ -661,16 +669,12 @@ func (vkbCtx *VirtualKeyboardContext) GlideTyping(keys []string, validateResultF
 			// Perform a swipe in 50ms and stop 200ms on each key.
 			gestures = append(gestures, uiauto.Sleep(200*time.Millisecond))
 			if keys[i] == keys[i-1] {
-				keyLoc, err := ui.Location(ctx, KeyByNameIgnoringCase(keys[i]))
-				if err != nil {
-					return errors.Wrapf(err, "fail to find the location of key: %q", keys[i])
-				}
-				gestures = append(gestures, touchCtx.SwipeTo(keyLoc.TopLeft(), 50*time.Millisecond))
+				gestures = append(gestures, touchCtx.SwipeTo(keyLocs[i].TopLeft(), 50*time.Millisecond))
 			}
-			gestures = append(gestures, touchCtx.SwipeToNode(KeyByNameIgnoringCase(keys[i]), 50*time.Millisecond))
+			gestures = append(gestures, touchCtx.SwipeTo(keyLocs[i].CenterPoint(), 50*time.Millisecond))
 		}
 		return uiauto.Combine("swipe to glide typing and validate result",
-			touchCtx.Swipe(initKeyLoc.CenterPoint(), gestures...),
+			touchCtx.Swipe(keyLocs[0].CenterPoint(), gestures...),
 			validateResultFunc,
 		)(ctx)
 	}

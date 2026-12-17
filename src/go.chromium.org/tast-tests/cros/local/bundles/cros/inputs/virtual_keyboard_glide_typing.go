@@ -157,8 +157,6 @@ func VirtualKeyboardGlideTyping(ctx context.Context, s *testing.State) {
 
 	// Define glide typing user action including validating the result.
 	glideTypingUserAction := func(testScenario string, inputField testserver.InputField, isGlideTypingEnabled bool) uiauto.Action {
-		//GoBigSleepLint: Wait for the glide typing engine to be ready. The wait is required for the betty boards.
-		testing.Sleep(ctx, 2*time.Second)
 		// Define result validation function.
 		// Should submit the last key if glide typing disabled.
 		validateResultFunc := its.ValidateResult(inputField, keySeq[len(keySeq)-1])
@@ -196,6 +194,8 @@ func VirtualKeyboardGlideTyping(ctx context.Context, s *testing.State) {
 			vkbCtx.HideVirtualKeyboard(),
 			its.Clear(inputField),
 			its.ClickFieldUntilVKShown(inputField),
+			// GoBigSleepLint: Wait for the glide typing engine to be ready. The wait is required for the betty boards.
+			uiauto.Sleep(2*time.Second),
 			glideTypingUserAction(testScenario, inputField, isGlideTypingEnabled),
 		)
 	}
