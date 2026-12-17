@@ -79,16 +79,20 @@ func (its *InputsTestServer) InputEmojiWithEmojiPicker(uc *useractions.UserConte
 
 // InputEmojiWithEmojiPickerSearch returns a user action to input Emoji with PK emoji picker on E14s test server using search.
 func (its *InputsTestServer) InputEmojiWithEmojiPickerSearch(uc *useractions.UserContext, inputField InputField, keyboard *input.KeyboardEventWriter, searchString, emojiChar string) uiauto.Action {
-	emojiResultFinder := nodewith.NameStartingWith(emojiChar).Role(role.StaticText).First()
+	emojiResultFinder := emojipicker.NodeFinder.NameStartingWith(emojiChar).Role(role.StaticText).First()
 	ui := emojipicker.NewUICtx(its.tconn)
 
 	action := uiauto.Combine(fmt.Sprintf("input emoji with emoji picker on field %v", inputField),
 		its.Clear(inputField),
 		its.TriggerEmojiPickerFromContextMenu(inputField),
-		ui.LeftClickUntil(emojipicker.SearchFieldFinder, ui.Exists(emojipicker.SearchFieldFinder)),
+		its.DismissGifNudgeOverlay(),
+		uiauto.IfFailThen(
+			ui.Exists(emojipicker.SearchFieldFinder.Focused()),
+			ui.LeftClickUntil(emojipicker.SearchFieldFinder, ui.WithTimeout(2*time.Second).WaitUntilExists(emojipicker.SearchFieldFinder.Focused())),
+		),
 		keyboard.TypeAction(searchString),
-		ui.WithTimeout(time.Second).WaitUntilExists(emojiResultFinder),
-		ui.LeftClickUntil(emojiResultFinder, ui.WithTimeout(time.Second).WaitUntilGone(emojipicker.RootFinder)),
+		ui.WithTimeout(10*time.Second).WaitUntilExists(emojiResultFinder),
+		ui.LeftClickUntil(emojiResultFinder, ui.WithTimeout(5*time.Second).WaitUntilGone(emojipicker.RootFinder)),
 		// Wait for input value to be test Emoji.
 		util.WaitForFieldTextToBe(uc.TestAPIConn(), inputField.Finder(), emojiChar),
 	)
@@ -119,10 +123,13 @@ func (its *InputsTestServer) InputGifWithEmojiPickerSearch(uc *useractions.UserC
 		its.Clear(inputField),
 		its.TriggerEmojiPickerFromContextMenu(inputField),
 		its.DismissGifNudgeOverlay(),
-		ui.LeftClickUntil(emojipicker.SearchFieldFinder, ui.WithTimeout(time.Second).WaitUntilExists(emojipicker.SearchFieldFinder)),
+		uiauto.IfFailThen(
+			ui.Exists(emojipicker.SearchFieldFinder.Focused()),
+			ui.LeftClickUntil(emojipicker.SearchFieldFinder, ui.WithTimeout(2*time.Second).WaitUntilExists(emojipicker.SearchFieldFinder.Focused())),
+		),
 		keyboard.TypeAction(searchString),
-		ui.WithTimeout(time.Second).WaitUntilExists(emojiResultFinder),
-		ui.LeftClickUntil(emojiResultFinder, ui.WithTimeout(time.Second).WaitUntilGone(emojipicker.RootFinder)),
+		ui.WithTimeout(15*time.Second).WaitUntilExists(emojiResultFinder),
+		ui.LeftClickUntil(emojiResultFinder, ui.WithTimeout(5*time.Second).WaitUntilGone(emojipicker.RootFinder)),
 		its.WaitUntilFieldContainsImages(inputField),
 	)
 

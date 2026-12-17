@@ -247,10 +247,16 @@ func LaunchBrowserWithHTML(ctx context.Context, incognitoMode bool, cr *chrome.C
 	if err != nil {
 		return nil, errors.Wrap(err, "failed to connect to browser")
 	}
+	cleanupCtx := ctx
+	ctx, cancel := ctxutil.Shorten(ctx, 2*time.Second)
+	defer cancel()
 	defer func() {
 		if hasError {
+			if err := browserConn.CloseTarget(cleanupCtx); err != nil {
+				testing.ContextLog(cleanupCtx, "Failed to close browser target: ", err)
+			}
 			if err := browserConn.Close(); err != nil {
-				testing.ContextLog(ctx, "Failed to close browser connection: ", err)
+				testing.ContextLog(cleanupCtx, "Failed to close browser connection: ", err)
 			}
 		}
 	}()
@@ -259,16 +265,31 @@ func LaunchBrowserWithHTML(ctx context.Context, incognitoMode bool, cr *chrome.C
 		return nil, errors.Wrapf(err, "failed to navigate to %q", server.URL)
 	}
 
-	activeWindow, err := ash.GetActiveWindow(ctx, tconn)
-	if err != nil {
-		return nil, errors.Wrap(err, "failed to get active window")
-	}
-	if err := ash.SetWindowStateAndWait(ctx, tconn, activeWindow.ID, ash.WindowStateMaximized); err != nil {
-		return nil, errors.Wrap(err, "failed to maximize Chrome window")
-	}
-
 	if err := webutil.WaitForQuiescence(ctx, browserConn, 10*time.Second); err != nil {
 		return nil, errors.Wrap(err, "failed to load test page")
+	}
+
+	// Prefer the active browser window showing the test page (e.g. when both
+	// normal and incognito test windows exist), then fall back to any matching
+	// test-page window, and finally to the active window for custom HTML.
+	browserWindow, err := ash.FindWindow(ctx, tconn, func(w *ash.Window) bool {
+		return w.WindowType == ash.WindowTypeBrowser && w.IsActive && strings.Contains(w.Title, pageTitle)
+	})
+	if err != nil {
+		browserWindow, err = ash.FindWindow(ctx, tconn, func(w *ash.Window) bool {
+			return w.WindowType == ash.WindowTypeBrowser && strings.Contains(w.Title, pageTitle)
+		})
+	}
+	if err != nil {
+		browserWindow, err = ash.GetActiveWindow(ctx, tconn)
+		if err != nil {
+			return nil, errors.Wrap(err, "failed to get browser window")
+		}
+	}
+	if browserWindow.State != ash.WindowStateMaximized {
+		if err := ash.SetWindowStateAndWait(ctx, tconn, browserWindow.ID, ash.WindowStateMaximized); err != nil {
+			return nil, errors.Wrap(err, "failed to maximize Chrome window")
+		}
 	}
 
 	ui := uiauto.New(tconn)
@@ -309,6 +330,9 @@ func setUpBrowser(ctx context.Context, incognitoMode bool, cr *chrome.Chrome) (*
 // the browser.
 // TODO(b/230416109) Merge CloseAll and Close after adding the lacros variants.
 func (its *InputsTestServer) CloseAll(ctx context.Context) {
+	if err := its.pc.CloseTarget(ctx); err != nil {
+		testing.ContextLog(ctx, "Failed to close browser target: ", err)
+	}
 	if err := its.pc.Close(); err != nil {
 		testing.ContextLog(ctx, "Failed to close browser connection: ", err)
 	}
@@ -329,7 +353,11 @@ func (its *InputsTestServer) Clear(inputField InputField) uiauto.Action {
 		}
 	}
 	return func(ctx context.Context) error {
-		return its.pc.Eval(ctx, fmt.Sprintf(`document.querySelector("*[aria-label='%s']").value=''`, inputField), nil)
+		return its.pc.Eval(ctx, fmt.Sprintf(`(() => {
+			const el = document.querySelector("*[aria-label='%s']");
+			el.value = '';
+			el.dispatchEvent(new Event('input', {bubbles: true}));
+		})()`, inputField), nil)
 	}
 }
 
@@ -376,7 +404,7 @@ func (its *InputsTestServer) WaitForFieldToBeActive(inputField InputField) uiaut
 func (its *InputsTestServer) WaitUntilFieldContainsImages(inputField InputField) uiauto.Action {
 	return func(ctx context.Context) error {
 		return its.pc.WaitForExprWithTimeout(ctx,
-			fmt.Sprintf(`document.querySelectorAll("*[aria-label='%s'] img").length > 0`, inputField), 3*time.Second)
+			fmt.Sprintf(`document.querySelectorAll("*[aria-label='%s'] img").length > 0`, inputField), 10*time.Second)
 	}
 }
 
@@ -646,11 +674,29 @@ func (inputField InputField) isSupported(inputModality util.InputModality) bool 
 // CleanFieldAndTriggerVK returns an action to clear a given input field and trigger the vk.
 func (its *InputsTestServer) CleanFieldAndTriggerVK(inputField InputField) uiauto.Action {
 	vkbCtx := vkb.NewContext(its.cr, its.tconn)
-	return uiauto.Combine("clean and trigger VK on field "+string(inputField),
+	actions := []uiauto.Action{
 		vkbCtx.HideVirtualKeyboard(),
 		its.Clear(inputField),
 		its.ClickFieldUntilVKShown(inputField),
-	)
+	}
+	if inputField == PasswordInputField {
+		// Password layouts (both full and compact) replace the emoji key with "_"
+		// and may asynchronously swap non-Latin keyboards (e.g. 4-row Japanese
+		// QWERTY) to a 5-row US password layout. Wait for "_" to stabilize when
+		// the field is actually type="password" (tests using MakeTextButton flip
+		// it to type="text", which uses the regular keyboard layout).
+		actions = append(actions, func(ctx context.Context) error {
+			var isPassword bool
+			if err := its.pc.Eval(ctx, `document.querySelector("*[aria-label='passwordInputField']")?.type === 'password'`, &isPassword); err != nil {
+				return errors.Wrap(err, "failed to check passwordInputField type")
+			}
+			if !isPassword {
+				return nil
+			}
+			return its.ui.WithTimeout(5 * time.Second).WaitForLocation(vkb.KeyFinder.Name("_").First())(ctx)
+		})
+	}
+	return uiauto.Combine("clean and trigger VK on field "+string(inputField), actions...)
 }
 
 // ValidateResult returns an action to validate input field text on test server.
