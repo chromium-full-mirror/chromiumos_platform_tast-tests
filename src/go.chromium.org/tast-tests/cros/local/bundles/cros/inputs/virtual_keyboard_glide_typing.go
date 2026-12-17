@@ -52,7 +52,7 @@ func init() {
 				Value: "screenplay-2b8c7da3-a356-4d0f-8e38-9a925aea5e7a",
 			},
 		},
-		HardwareDeps: hwdep.D(pre.InputsStableModels),
+		HardwareDeps: hwdep.D(pre.InputsStableModelsForVirtualTouch...),
 		Timeout:      time.Duration(5 * time.Minute),
 		Params: []testing.Param{
 			// Disabled by TORA. See: b/340909892

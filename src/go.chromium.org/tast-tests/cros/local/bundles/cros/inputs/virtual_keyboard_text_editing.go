@@ -39,7 +39,7 @@ func init() {
 		Params: []testing.Param{
 			{
 				Fixture:           fixture.TabletVK,
-				ExtraHardwareDeps: hwdep.D(pre.InputsStableModels),
+				ExtraHardwareDeps: hwdep.D(pre.InputsStableModelsForVirtualTouch...),
 			},
 			{
 				Name:              "informational",

@@ -38,7 +38,7 @@ func init() {
 		SoftwareDeps: []string{"inputs_deps", "chrome", "google_virtual_keyboard", "gaia"},
 		SearchFlags:  util.IMESearchFlags([]ime.InputMethod{ime.FrenchFrance, ime.EnglishUS}),
 		Timeout:      5 * time.Minute,
-		HardwareDeps: hwdep.D(pre.InputsStableModels),
+		HardwareDeps: hwdep.D(pre.InputsStableModelsForVirtualTouch...),
 		Params: []testing.Param{
 			{
 				Name:    "docs",

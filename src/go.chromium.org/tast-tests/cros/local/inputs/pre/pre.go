@@ -115,3 +115,15 @@ var InputsStableModelsForHandwriting = []hwdep.Condition{
 
 // InputsUnstableModelsForHandwriting includes both the standard unstable models AND the flaky handwriting models.
 var InputsUnstableModelsForHandwriting = hwdep.Model(append(UnstableModels, ModelsWhereHandwritingIsFlaky...)...)
+
+// InputsStableModelsForVirtualTouch contains conditions for stable models that
+// support uinput virtual touchscreen injection. Headless reven NUCs have no DRM
+// CRTC (empty DisplayConfigurator::cached_displays()), so Chromium's
+// DisplayChangeObserver skips UpdateTouchTransforms() and touch events miss the
+// virtual keyboard. hwdep.TouchScreen() and hwdep.InternalDisplay() are
+// intentionally not used because betty VMs have a virtual DRM display where
+// uinput touchscreens work.
+var InputsStableModelsForVirtualTouch = []hwdep.Condition{
+	InputsStableModels,
+	hwdep.SkipOnModel("reven"),
+}

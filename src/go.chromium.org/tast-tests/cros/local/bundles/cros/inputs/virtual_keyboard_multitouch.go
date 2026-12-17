@@ -35,7 +35,7 @@ func init() {
 		BugComponent: "b:95887",
 		Attr:         []string{"group:mainline", "group:input-tools", "group:hw_agnostic", "group:release-health", "release-health_essential_inputs"},
 		SoftwareDeps: []string{"inputs_deps", "chrome", "google_virtual_keyboard"},
-		HardwareDeps: hwdep.D(pre.InputsStableModels),
+		HardwareDeps: hwdep.D(pre.InputsStableModelsForVirtualTouch...),
 		SearchFlags: util.SearchFlagsWithIMEAndScreenPlay(
 			[]ime.InputMethod{ime.EnglishUSWithInternationalKeyboard},
 			[]string{
