@@ -7,7 +7,7 @@ package inputs
 import (
 	"context"
 	"encoding/binary"
-	"math"
+	"math/bits"
 	"os"
 	"path"
 	"runtime"
@@ -178,10 +178,19 @@ func populateKeyboardInfo(keyboardInfo *keyboardInfo, keyboardSysPath string) er
 	}
 	keyboardInfo.numColumns = binary.BigEndian.Uint32(numColumnsBytes)
 
-	// Keyboard shift is log2 of the keyboard's columns.
-	keyboardInfo.shift = uint32(math.Log2(float64(keyboardInfo.numColumns)))
+	// Keyboard shift is ceil(log2(numColumns)), matching Linux kernel's
+	// get_count_order(cols) in drivers/input/keyboard/cros_ec_keyb.c.
+	keyboardInfo.shift = armRowShift(keyboardInfo.numColumns)
 
 	return nil
+}
+
+// armRowShift returns ceil(log2(numColumns)), matching Linux get_count_order().
+func armRowShift(numColumns uint32) uint32 {
+	if numColumns <= 1 {
+		return 0
+	}
+	return uint32(bits.Len32(numColumns - 1))
 }
 
 // isValidARMScanCode decodes the provided ARM-encoded scan code into its row
