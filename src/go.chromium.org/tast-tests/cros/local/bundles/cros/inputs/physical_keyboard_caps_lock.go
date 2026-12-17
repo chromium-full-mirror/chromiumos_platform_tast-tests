@@ -24,6 +24,10 @@ import (
 	"go.chromium.org/tast/core/testing/hwdep"
 )
 
+type capsLockTestParam struct {
+	useCapsLockKey bool
+}
+
 func init() {
 	testing.AddTest(&testing.Test{
 		Func:         PhysicalKeyboardCapsLock,
@@ -42,13 +46,22 @@ func init() {
 			{
 				Fixture:           fixture.ClamshellNonVK,
 				ExtraAttr:         []string{"group:input-tools-upstream", "group:release-health", "release-health_essential_inputs"},
-				ExtraHardwareDeps: hwdep.D(pre.InputsStableModels),
+				ExtraHardwareDeps: hwdep.D(pre.InputsStableModels, hwdep.NoSplitModifierKeyboard()),
+				Val:               capsLockTestParam{useCapsLockKey: false},
+			},
+			{
+				Name:              "split_modifier",
+				Fixture:           fixture.ClamshellNonVK,
+				ExtraAttr:         []string{"informational", "group:input-tools-upstream"},
+				ExtraHardwareDeps: hwdep.D(pre.InputsStableModels, hwdep.SplitModifierKeyboard()),
+				Val:               capsLockTestParam{useCapsLockKey: true},
 			},
 			{
 				Name:              "informational",
 				Fixture:           fixture.ClamshellNonVK,
 				ExtraAttr:         []string{"informational"},
-				ExtraHardwareDeps: hwdep.D(pre.InputsUnstableModels),
+				ExtraHardwareDeps: hwdep.D(pre.InputsUnstableModels, hwdep.NoSplitModifierKeyboard()),
+				Val:               capsLockTestParam{useCapsLockKey: false},
 			},
 		},
 	})
@@ -88,10 +101,19 @@ func PhysicalKeyboardCapsLock(ctx context.Context, s *testing.State) {
 	// for the next test that uses the fixture.
 	defer keyboard.AccelAction("Shift")(cleanupCtx)
 
+	// Split-modifier keyboards (devices with a dedicated fn + Quick Insert key)
+	// block Alt+Search in AcceleratorControllerImpl::CanHandleToggleCapsLock
+	// and show a nudge to use fn+Quick Insert instead. Use KEY_CAPSLOCK on
+	// those models so Caps Lock is toggled via CapsLockEventRewriter.
+	enableCapsLockAction := keyboard.AccelAction("Alt+Search")
+	if s.Param().(capsLockTestParam).useCapsLockKey {
+		enableCapsLockAction = keyboard.TypeKeyAction(input.KEY_CAPSLOCK)
+	}
+
 	actionName := "PK enable caps lock, type and disable caps lock"
 	if err := uiauto.UserAction(actionName,
 		uiauto.Combine(actionName,
-			keyboard.AccelAction("Alt+Search"),
+			enableCapsLockAction,
 			ui.WaitUntilExists(capsOnImageFinder),
 			its.Clear(inputField),
 			its.ClickFieldAndWaitForActive(inputField),
