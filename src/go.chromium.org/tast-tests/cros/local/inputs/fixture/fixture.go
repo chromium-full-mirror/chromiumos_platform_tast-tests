@@ -20,6 +20,7 @@ import (
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/vkb"
 	"go.chromium.org/tast-tests/cros/local/chrome/useractions"
 	"go.chromium.org/tast-tests/cros/local/inputs/inputactions"
+	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/testing"
 )
@@ -526,13 +527,17 @@ func (f *inputsFixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) int
 		opts = append(opts, chrome.VKEnabled())
 	}
 
+	cleanupCtx := ctx
+	ctx, cancel := ctxutil.Shorten(ctx, 5*time.Second)
+	defer cancel()
+
 	cr, err := chrome.New(ctx, opts...)
 	if err != nil {
 		s.Fatal("Failed to start Chrome: ", err)
 	}
 	defer func() {
 		if s.HasError() {
-			cr.Close(ctx)
+			cr.Close(cleanupCtx)
 		}
 	}()
 	f.cr = cr
@@ -559,8 +564,24 @@ func (f *inputsFixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) int
 	return FixtData{f.cr, f.tconn, f.uc}
 }
 
+func (f *inputsFixtureImpl) isGuest() bool {
+	for _, opt := range f.fOpts {
+		if opt == guestLogin {
+			return true
+		}
+	}
+	return false
+}
+
 func (f *inputsFixtureImpl) PreTest(ctx context.Context, s *testing.FixtTestState) {
 	f.uc.SetTestName(s.TestName())
+	f.recorder = nil
+
+	// Guest cryptohome lives in Chrome's user mount namespace, so the UI screen
+	// recorder cannot verify or move files from Downloads in the root namespace.
+	if f.isGuest() {
+		return
+	}
 
 	recorder, err := uiauto.NewScreenRecorder(ctx, f.tconn, f.cr)
 	if err != nil {
@@ -575,9 +596,18 @@ func (f *inputsFixtureImpl) PreTest(ctx context.Context, s *testing.FixtTestStat
 }
 
 func (f *inputsFixtureImpl) PostTest(ctx context.Context, s *testing.FixtTestState) {
-	// Hide virtual keyboard in case it is still on screen.
 	if f.vkEnabled {
-		if err := vkb.NewContext(f.cr, f.tconn).HideVirtualKeyboard()(ctx); err != nil {
+		vkbCtx := vkb.NewContext(f.cr, f.tconn)
+		// Reset VK modality and docking while the keyboard is still shown and its
+		// input bundle is active; after HideVirtualKeyboard deactivates the
+		// bundle, test-only key events become no-ops.
+		if shown, err := vkbCtx.IsShown(ctx); err == nil && shown {
+			if err := resetVKMode(ctx, f.cr); err != nil {
+				s.Log("Failed to reset virtual keyboard mode: ", err)
+			}
+		}
+		// Hide virtual keyboard in case it is still on screen.
+		if err := vkbCtx.HideVirtualKeyboard()(ctx); err != nil {
 			s.Log("Failed to hide virtual keyboard: ", err)
 		}
 	}
@@ -585,6 +615,7 @@ func (f *inputsFixtureImpl) PostTest(ctx context.Context, s *testing.FixtTestSta
 	// Do nothing if the recorder is not initialized.
 	if f.recorder != nil {
 		f.recorder.StopAndSaveOnError(ctx, filepath.Join(s.OutDir(), "record.webm"), s.HasError)
+		f.recorder = nil
 	}
 }
 
@@ -595,11 +626,81 @@ func (f *inputsFixtureImpl) Reset(ctx context.Context) error {
 	if err := f.cr.Responded(ctx); err != nil {
 		return errors.Wrap(err, "existing Chrome connection is unusable")
 	}
+	if f.vkEnabled {
+		if err := checkVKHealth(ctx, f.cr); err != nil {
+			return errors.Wrap(err, "virtual keyboard health check failed")
+		}
+	}
 	if err := resetIMEStatus(ctx, f.tconn); err != nil {
 		return errors.Wrap(err, "failed resetting ime")
 	}
 	if err := f.cr.ResetState(ctx); err != nil {
 		return errors.Wrap(err, "failed resetting existing Chrome session")
+	}
+	return nil
+}
+
+const vkInputViewURLPrefix = "chrome-extension://jkghodnilhceideoidjikpgommlajknk/inputview.html"
+
+// resetVKMode resets a visible Virtual Keyboard back to docked QWERTY mode so
+// floating or handwriting mode changes do not leak into subsequent tests.
+func resetVKMode(ctx context.Context, cr *chrome.Chrome) error {
+	targets, err := cr.FindTargets(ctx, chrome.MatchTargetURLPrefix(vkInputViewURLPrefix))
+	if err != nil {
+		return errors.Wrap(err, "failed to query virtual keyboard targets")
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	vkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	conn, err := cr.NewConnForTarget(vkCtx, chrome.MatchTargetURLPrefix(vkInputViewURLPrefix))
+	if err != nil {
+		return errors.Wrap(err, "virtual keyboard target is unreachable")
+	}
+	defer conn.Close()
+
+	if err := conn.Call(vkCtx, nil, `async () => {
+		if (typeof background !== 'undefined' && background && typeof background.getTestOnlyApi === 'function') {
+			const api = background.getTestOnlyApi();
+			await api.switchToKeyboardInput();
+			await api.switchToDockedMode();
+		}
+	}`); err != nil {
+		return errors.Wrap(err, "failed to reset virtual keyboard to docked keyboard mode")
+	}
+	return nil
+}
+
+// checkVKHealth verifies that an existing Virtual Keyboard renderer is still
+// responsive and non-empty so VK renderer crashes trigger a fixture restart
+// instead of cascading into the next test sharing the fixture.
+func checkVKHealth(ctx context.Context, cr *chrome.Chrome) error {
+	targets, err := cr.FindTargets(ctx, chrome.MatchTargetURLPrefix(vkInputViewURLPrefix))
+	if err != nil {
+		return errors.Wrap(err, "failed to query virtual keyboard targets")
+	}
+	if len(targets) == 0 {
+		return nil
+	}
+
+	vkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	conn, err := cr.NewConnForTarget(vkCtx, chrome.MatchTargetURLPrefix(vkInputViewURLPrefix))
+	if err != nil {
+		return errors.Wrap(err, "virtual keyboard target is unreachable")
+	}
+	defer conn.Close()
+
+	if err := conn.Call(vkCtx, nil, `() => {
+		if (document.readyState !== 'complete' || !document.body || document.body.children.length === 0) {
+			throw new Error('virtual keyboard DOM is empty or not ready');
+		}
+	}`); err != nil {
+		return errors.Wrap(err, "virtual keyboard DOM health check failed")
 	}
 	return nil
 }

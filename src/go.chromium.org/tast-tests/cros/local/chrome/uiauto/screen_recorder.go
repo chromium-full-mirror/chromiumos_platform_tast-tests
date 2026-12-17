@@ -21,6 +21,7 @@ import (
 	"go.chromium.org/tast-tests/cros/local/crash"
 	"go.chromium.org/tast-tests/cros/local/cryptohome"
 	"go.chromium.org/tast-tests/cros/local/input"
+	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/fsutil"
 	"go.chromium.org/tast/core/testing"
@@ -409,19 +410,25 @@ func UniqueUserFolderName(ctx context.Context, cr *chrome.Chrome) (string, error
 // StartFromKB creates an EventWriter of keyboard and downloadsPath by normalized user
 // to used by screen recording
 func StartFromKB(ctx context.Context, tconn *chrome.TestConn, cr *chrome.Chrome) (string, error) {
+	cleanupCtx := ctx
+	ctx, cancel := ctxutil.Shorten(ctx, 5*time.Second)
+	defer cancel()
+
 	kb, err := input.Keyboard(ctx)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to setup keyboard for screen recording")
 	}
+	defer kb.Close(cleanupCtx)
+
 	downloadsPath, err := UniqueUserFolderName(ctx, cr)
 	if err != nil {
 		return "", errors.Wrap(err, "failed to generate unique folder name")
 	}
 
 	if err := StartRecordFromUI(ctx, tconn, kb, downloadsPath); err != nil {
-		testing.ContextLog(ctx, "Failed to start screen recording, attempting to clean up UI")
-		if cleanupErr := cleanupScreenCaptureUI(ctx, tconn, kb); cleanupErr != nil {
-			testing.ContextLog(ctx, "WARNING: Failed to clean up screen capture ui: ", cleanupErr)
+		testing.ContextLog(cleanupCtx, "Failed to start screen recording, attempting to clean up UI")
+		if cleanupErr := cleanupScreenCaptureUI(cleanupCtx, tconn, kb); cleanupErr != nil {
+			testing.ContextLog(cleanupCtx, "WARNING: Failed to clean up screen capture ui: ", cleanupErr)
 		}
 		return "", errors.Wrap(err, "failed to start screen recording on CrOS")
 	}
@@ -479,14 +486,28 @@ func StartRecordFromKB(ctx context.Context, tconn *chrome.TestConn, kb *input.Ke
 // This is used to clean up the UI if it gets stuck during a test.
 func cleanupScreenCaptureUI(ctx context.Context, tconn *chrome.TestConn, kb *input.KeyboardEventWriter) error {
 	ui := New(tconn)
-	screenRecordBtn := nodewith.NameRegex(regexp.MustCompile("Screen record.*")).Role(role.ToggleButton)
-	myfilesBtn := nodewith.NameRegex(regexp.MustCompile("My files.*")).Role(role.Button)
+	finders := []*nodewith.Finder{
+		nodewith.NameRegex(regexp.MustCompile("Screen record.*")).Role(role.ToggleButton).First(),
+		nodewith.NameRegex(regexp.MustCompile("My files.*")).Role(role.Button).First(),
+		nodewith.Name("Select a folder to save to").Role(role.Window).HasClass("WebDialogView").First(),
+	}
 
 	testing.ContextLog(ctx, "Checking for leftover screen capture UI to clean up")
 
 	return testing.Poll(ctx, func(ctx context.Context) error {
-		// Check for the existence of both windows elements.
-		if ui.Exists(screenRecordBtn)(ctx) != nil && ui.Exists(myfilesBtn)(ctx) != nil {
+		// Check that the capture toolbar, My files, and folder-selection modal are all gone.
+		anyFound := false
+		for _, finder := range finders {
+			found, err := ui.IsNodeFound(ctx, finder)
+			if err != nil {
+				return errors.Wrap(err, "failed to check leftover screen capture UI")
+			}
+			if found {
+				anyFound = true
+				break
+			}
+		}
+		if !anyFound {
 			testing.ContextLog(ctx, "Screen record windows is gone. Cleanup successful")
 			return nil
 		}
