@@ -95,7 +95,7 @@ type drmAuthSummary struct {
 }
 
 // DRMMasterHandoff holds DRM_MASTER across Chrome cold-boot startup for >3s and
-// verifies that Ozone's OpenDrmDevice waits for master release rather than
+// verifies that Ozone's OpenDrmDevice waits for DRM_MASTER release rather than
 // falling back to an unauthenticated FD and failing initial modesetting.
 func DRMMasterHandoff(ctx context.Context, s *testing.State) {
 	cleanupCtx := ctx
@@ -128,12 +128,12 @@ func DRMMasterHandoff(ctx context.Context, s *testing.State) {
 	}
 	s.Log("Acquiring DRM_MASTER on KMS display cards: ", cardPaths)
 
-	releaseMasters, err := acquireDRMMasters(ctx, cardPaths)
+	releaseDRMMasters, err := acquireDRMMasters(ctx, cardPaths)
 	if err != nil {
 		s.Fatal("Failed to acquire DRM_MASTER: ", err)
 	}
 	defer func() {
-		if err := releaseMasters(); err != nil {
+		if err := releaseDRMMasters(); err != nil {
 			s.Error("Failed to release DRM_MASTER during cleanup: ", err)
 		}
 	}()
@@ -141,7 +141,7 @@ func DRMMasterHandoff(ctx context.Context, s *testing.State) {
 	holdCtx, cancelHold := context.WithCancel(ctx)
 	holdCh := make(chan drmMasterHoldResult, 1)
 	go func() {
-		pid, releaseTime, holdErr := holdDRMMasterDuringChromeStartup(holdCtx, releaseMasters)
+		pid, releaseTime, holdErr := holdDRMMasterDuringChromeStartup(holdCtx, releaseDRMMasters)
 		holdCh <- drmMasterHoldResult{
 			browserPID:  pid,
 			releaseTime: releaseTime,
@@ -149,7 +149,7 @@ func DRMMasterHandoff(ctx context.Context, s *testing.State) {
 		}
 	}()
 	// Ensure the holder goroutine is canceled and joined before cleanup defers
-	// (such as releaseMasters) run on any exit path.
+	// (such as releaseDRMMasters) run on any exit path.
 	joined := false
 	defer func() {
 		cancelHold()
@@ -271,10 +271,10 @@ func queryCardCRTCCount(cardPath string) (uint32, error) {
 // subsequent calls are no-ops, and it must not be called concurrently.
 func acquireDRMMasters(ctx context.Context, cardPaths []string) (func() error, error) {
 	var files []*os.File
-	release := func(dropMaster bool) error {
+	release := func(dropDRMMaster bool) error {
 		var errs []error
 		for _, f := range files {
-			if dropMaster {
+			if dropDRMMaster {
 				if dropErr := unix.IoctlSetInt(int(f.Fd()), drmIoctlDropMaster, 0); dropErr != nil {
 					errs = append(errs, errors.Wrapf(dropErr, "DRM_IOCTL_DROP_MASTER failed on %s", f.Name()))
 				}
@@ -291,7 +291,8 @@ func acquireDRMMasters(ctx context.Context, cardPaths []string) (func() error, e
 	defer func() {
 		if !ok {
 			// Closing each FD releases DRM_MASTER in the kernel for earlier
-			// cards without issuing DROP_MASTER on an FD whose SET_MASTER failed.
+			// cards without issuing DRM_IOCTL_DROP_MASTER on an FD whose
+			// DRM_IOCTL_SET_MASTER failed.
 			if err := release(false); err != nil {
 				testing.ContextLog(ctx, "Failed to clean up opened DRM devices: ", err)
 			}
@@ -315,11 +316,11 @@ func acquireDRMMasters(ctx context.Context, cardPaths []string) (func() error, e
 	}, nil
 }
 
-func holdDRMMasterDuringChromeStartup(ctx context.Context, releaseMasters func() error) (int32, time.Time, error) {
+func holdDRMMasterDuringChromeStartup(ctx context.Context, releaseDRMMasters func() error) (int32, time.Time, error) {
 	// Release DRM_MASTER on early exit so concurrent chrome.New does not remain
 	// blocked inside OpenDrmDevice() until its startup timeout.
 	defer func() {
-		if err := releaseMasters(); err != nil {
+		if err := releaseDRMMasters(); err != nil {
 			testing.ContextLog(ctx, "Failed to release DRM_MASTER: ", err)
 		}
 	}()
@@ -377,7 +378,7 @@ func holdDRMMasterDuringChromeStartup(ctx context.Context, releaseMasters func()
 	}
 
 	releaseTime := time.Now()
-	if err := releaseMasters(); err != nil {
+	if err := releaseDRMMasters(); err != nil {
 		return browserPID, releaseTime, err
 	}
 	return browserPID, releaseTime, nil

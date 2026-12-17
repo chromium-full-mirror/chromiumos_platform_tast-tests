@@ -1,1 +1,6 @@
 native
+
+# Linux DRM UAPI / Ozone log terms referring to DRM_MASTER.
+drm[_ ]?master
+drm_?ioctl_?(set|drop)_?master
+drm[_ ](set|drop)[_ ]master
