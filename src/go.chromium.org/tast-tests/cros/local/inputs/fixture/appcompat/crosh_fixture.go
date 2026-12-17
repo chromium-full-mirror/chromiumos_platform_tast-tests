@@ -7,8 +7,10 @@ package appcompat
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 	"time"
 
+	"go.chromium.org/tast-tests/cros/common/fixture"
 	"go.chromium.org/tast-tests/cros/local/chrome"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/nodewith"
@@ -51,20 +53,19 @@ func init() {
 			"essential-inputs-team@google.com",
 			"xiuwen@google.com",
 		},
+		BugComponent:    "b:95887",
 		Impl:            &croshFixtureImpl{},
 		SetUpTimeout:    time.Minute,
 		PreTestTimeout:  time.Minute,
 		PostTestTimeout: time.Minute,
+		Parent:          fixture.ChromeLoggedIn,
 	})
 }
 
 func (f *croshFixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) interface{} {
-	cr, err := chrome.New(ctx)
+	cr := s.ParentValue().(chrome.HasChrome).Chrome()
 
-	if err != nil {
-		s.Fatal("Failed to start Chrome: ", err)
-	}
-
+	var err error
 	f.tconn, err = cr.TestAPIConn(ctx)
 	if err != nil {
 		s.Fatal("Failed to get test API connection: ", err)
@@ -81,6 +82,7 @@ func (f *croshFixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) inte
 
 	uc, err := inputactions.NewInputsUserContextWithoutState(ctx, "", s.OutDir(), cr, f.tconn, nil)
 	if err != nil {
+		kb.Close(ctx)
 		s.Fatal("Failed to create new inputs user context: ", err)
 	}
 	f.uc = uc
@@ -94,9 +96,10 @@ func (f *croshFixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) inte
 func (f *croshFixtureImpl) PreTest(ctx context.Context, s *testing.FixtTestState) {
 	f.recorder = uiauto.CreateAndStartScreenRecorder(ctx, f.tconn, f.cr)
 
+	croshPrompt := nodewith.NameRegex(regexp.MustCompile(`^crosh> ?$`)).Role(role.StaticText).First()
 	if err := uiauto.Combine("open crosh via typing hot key",
 		f.kb.AccelAction("Ctrl+Alt+t"),
-		f.ui.WaitUntilExists(nodewith.Role(role.StaticText).Name("crosh").ClassName("Label")),
+		f.ui.WaitUntilExists(croshPrompt),
 	)(ctx); err != nil {
 		s.Fatal("Failed to start crosh: ", err)
 	}
@@ -108,8 +111,10 @@ func (f *croshFixtureImpl) PostTest(ctx context.Context, s *testing.FixtTestStat
 
 	if err := uiauto.Combine("close crosh app",
 		f.ui.DoDefault(closeCurrentTab),
-		f.ui.WaitUntilExists(leaveAppButton),
-		f.ui.DoDefault(leaveAppButton),
+		uiauto.IfSuccessThen(
+			f.ui.WithTimeout(2*time.Second).WaitUntilExists(leaveAppButton),
+			f.ui.DoDefault(leaveAppButton),
+		),
 	)(ctx); err != nil {
 		s.Log("Failed to close crosh: ", err)
 	}
@@ -117,6 +122,7 @@ func (f *croshFixtureImpl) PostTest(ctx context.Context, s *testing.FixtTestStat
 	// Do nothing if the recorder is not initialized.
 	if f.recorder != nil {
 		f.recorder.StopAndSaveOnError(ctx, filepath.Join(s.OutDir(), "record.webm"), s.HasError)
+		f.recorder = nil
 	}
 }
 
@@ -125,5 +131,7 @@ func (f *croshFixtureImpl) Reset(ctx context.Context) error {
 }
 
 func (f *croshFixtureImpl) TearDown(ctx context.Context, s *testing.FixtState) {
-	f.kb.Close(ctx)
+	if f.kb != nil {
+		f.kb.Close(ctx)
+	}
 }
