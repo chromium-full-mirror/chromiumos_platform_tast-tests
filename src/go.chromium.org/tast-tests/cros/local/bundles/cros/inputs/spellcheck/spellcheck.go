@@ -21,7 +21,7 @@ const spellCheckPrefix = "spellCheckEnabled_"
 func SetOneTimeMarkerWithWord(ctx context.Context, tconn *chrome.TestConn, word string) error {
 	return tconn.Call(ctx, nil, `(name) => {
 		// Set global variable.
-		window[name] = false;
+		globalThis[name] = false;
 
 		let observer = chrome.automation.addTreeChangeObserver('textMarkerChanges', (treeChange) => {
 			if (!treeChange.target.markers || treeChange.target.markers.length == 0) {
@@ -29,7 +29,7 @@ func SetOneTimeMarkerWithWord(ctx context.Context, tconn *chrome.TestConn, word 
 			}
 
 			if (treeChange.target.markers[0].flags.spelling) {
-				window[name] = true;
+				globalThis[name] = true;
 			}
 
 			chrome.automation.removeTreeChangeObserver(observer);
@@ -45,7 +45,7 @@ func WaitUntilMarkerExists(tconn *chrome.TestConn, word string) uiauto.Action {
 	noSpellcheckErr := errors.New("spellCheckEnabled evaluated to false")
 	return func(ctx context.Context) error {
 		if err := testing.Poll(ctx, func(ctx context.Context) error {
-			if err := tconn.Eval(ctx, spellCheckPrefix+word, &enabled); err != nil {
+			if err := tconn.Call(ctx, &enabled, `(name) => Boolean(globalThis[name])`, spellCheckPrefix+word); err != nil {
 				return testing.PollBreak(err)
 			}
 			if !enabled {
