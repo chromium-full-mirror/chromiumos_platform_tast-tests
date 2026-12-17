@@ -25,6 +25,7 @@ import (
 	"go.chromium.org/tast-tests/cros/local/chrome/useractions"
 	"go.chromium.org/tast-tests/cros/local/chrome/webutil"
 	"go.chromium.org/tast-tests/cros/local/coords"
+	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/testing"
 )
@@ -427,10 +428,9 @@ func (vkbCtx *VirtualKeyboardContext) WaitForDecoderEnabled(enabled bool) uiauto
 
 // ClickUntilVKShown returns an action retrying left clicks the node until the vk is shown with no error.
 // This is useful for situations where there is no indication of whether the node is ready to receive clicks.
-// The interval between clicks and the timeout can be specified using testing.PollOptions.
 func (vkbCtx *VirtualKeyboardContext) ClickUntilVKShown(nodeFinder *nodewith.Finder) uiauto.Action {
-	ac := vkbCtx.ui.WithPollOpts(testing.PollOptions{Interval: 2 * time.Second, Timeout: 10 * time.Second})
-	return uiauto.RetrySilently(5, ac.LeftClickUntil(nodeFinder, vkbCtx.WaitLocationStable()))
+	ac := vkbCtx.ui.WithPollOpts(testing.PollOptions{Interval: 2 * time.Second, Timeout: 20 * time.Second})
+	return ac.LeftClickUntil(nodeFinder, vkbCtx.ui.WithTimeout(2*time.Second).WaitForLocation(vkRootFinder))
 }
 
 // SwitchToKeyboard returns an action changing to keyboard layout.
@@ -454,9 +454,10 @@ func (vkbCtx *VirtualKeyboardContext) SwitchToVoiceInput() uiauto.Action {
 		if err != nil {
 			return err
 		}
+		defer bconn.Close()
 		if err := bconn.Call(ctx, nil, `(info) => {
 			window.localStorage.setItem(info, 'true');
-			background.getTestOnlyApi().switchToVoiceInput();
+			return background.getTestOnlyApi().switchToVoiceInput();
 		  }`, voicePrivacyInfo); err != nil {
 			return errors.Wrap(err, "failed to call switchToVoiceInput()")
 		}
@@ -478,6 +479,7 @@ func (vkbCtx *VirtualKeyboardContext) SwitchToHandwriting(ctx context.Context, e
 	if err != nil {
 		return nil, err
 	}
+	defer bconn.Close()
 
 	if err := bconn.Call(ctx, nil, `(info) => {
 		window.localStorage.setItem(info, 'true');
@@ -554,7 +556,7 @@ func suggestionFinder(candidateText string, ignoringCase bool) *nodewith.Finder 
 
 func (vkbCtx *VirtualKeyboardContext) selectFromSuggestionFunc(candidateText string, ignoringCase bool) uiauto.Action {
 	finder := suggestionFinder(candidateText, ignoringCase)
-	opts := testing.PollOptions{Timeout: 3 * time.Second, Interval: 500 * time.Millisecond}
+	opts := testing.PollOptions{Timeout: 10 * time.Second, Interval: 500 * time.Millisecond}
 	ac := vkbCtx.ui.WithPollOpts(opts)
 
 	return uiauto.Combine("wait for suggestion and select",
@@ -607,6 +609,11 @@ func (vkbCtx *VirtualKeyboardContext) ShiftState(ctx context.Context) (ShiftStat
 	if err != nil {
 		return ShiftStateUnknown, errors.Wrap(err, "failed to connect to input view page")
 	}
+	defer inputViewConn.Close()
+	return shiftStateWithConn(ctx, inputViewConn)
+}
+
+func shiftStateWithConn(ctx context.Context, inputViewConn *chrome.Conn) (ShiftState, error) {
 	var shiftLeftKeyAttr string
 	expr := fmt.Sprintf(`shadowPiercingQuery(%q).getAttribute("data-key")`, `div.shift-key`)
 	if err := webutil.EvalWithShadowPiercer(ctx, inputViewConn, expr, &shiftLeftKeyAttr); err != nil {
@@ -621,15 +628,22 @@ func (vkbCtx *VirtualKeyboardContext) ShiftState(ctx context.Context) (ShiftStat
 	case "ShiftLeft-shiftlock":
 		return ShiftStateLocked, nil
 	}
-	return ShiftStateUnknown, errors.Wrapf(err, "VK shift status %q is unknown", shiftLeftKeyAttr)
+	return ShiftStateUnknown, errors.Errorf("VK shift status %q is unknown", shiftLeftKeyAttr)
 }
 
 // WaitUntilShiftStatus waits for up to 5s until the expected VK shift state.
 // Note: It only works on US-en.
 func (vkbCtx *VirtualKeyboardContext) WaitUntilShiftStatus(expectedShiftState ShiftState) uiauto.Action {
 	return func(ctx context.Context) error {
-		return testing.Poll(ctx, func(ctx context.Context) error {
-			if currentShiftState, err := vkbCtx.ShiftState(ctx); err != nil {
+		pollCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		inputViewConn, err := vkbCtx.UIConn(pollCtx)
+		if err != nil {
+			return errors.Wrap(err, "failed to connect to input view page")
+		}
+		defer inputViewConn.Close()
+		return testing.Poll(pollCtx, func(ctx context.Context) error {
+			if currentShiftState, err := shiftStateWithConn(ctx, inputViewConn); err != nil {
 				return errors.Wrap(err, "failed to get current VK shift status")
 			} else if currentShiftState != expectedShiftState {
 				return errors.Errorf("unexpected VK shift status: got %q, want %q", currentShiftState, expectedShiftState)
@@ -682,17 +696,42 @@ func (vkbCtx *VirtualKeyboardContext) GlideTyping(keys []string, validateResultF
 
 // TapAccentKey returns a user action to simulate typing an accent key on virtual keyboard.
 func (vkbCtx *VirtualKeyboardContext) TapAccentKey(baseKey, accentKey string) uiauto.Action {
-	accentContainerFinder := nodewith.HasClass("accent-container")
+	accentContainerFinder := nodewith.HasClass("accent-container").Onscreen().Visible()
 	keyFinder := KeyByNameIgnoringCase(baseKey)
 	accentKeyFinder := nodewith.Ancestor(accentContainerFinder).Name(accentKey).Role(role.StaticText)
 
-	return uiauto.Combine("input accent letter with virtual keyboard",
-		vkbCtx.ui.MouseMoveTo(keyFinder, 10*time.Millisecond),
-		mouse.Press(vkbCtx.tconn, mouse.LeftButton),
-		vkbCtx.ui.WithInterval(time.Second).RetrySilently(10, vkbCtx.ui.WaitForLocation(accentContainerFinder)),
-		vkbCtx.ui.MouseMoveTo(accentKeyFinder, 500*time.Millisecond),
-		mouse.Release(vkbCtx.tconn, mouse.LeftButton),
-	)
+	return uiauto.NamedAction("input accent letter with virtual keyboard", func(ctx context.Context) error {
+		cleanupCtx := ctx
+		ctx, cancel := ctxutil.Shorten(ctx, 2*time.Second)
+		defer cancel()
+
+		if err := vkbCtx.ui.MouseMoveTo(keyFinder, 10*time.Millisecond)(ctx); err != nil {
+			return err
+		}
+		if err := mouse.Press(vkbCtx.tconn, mouse.LeftButton)(ctx); err != nil {
+			return err
+		}
+		pressed := true
+		defer func() {
+			if pressed {
+				if err := mouse.Release(vkbCtx.tconn, mouse.LeftButton)(cleanupCtx); err != nil {
+					testing.ContextLog(cleanupCtx, "Failed to release mouse button during cleanup: ", err)
+				}
+			}
+		}()
+
+		if err := vkbCtx.ui.WithTimeout(5 * time.Second).WaitForLocation(accentContainerFinder)(ctx); err != nil {
+			return err
+		}
+		if err := vkbCtx.ui.MouseMoveTo(accentKeyFinder, 500*time.Millisecond)(ctx); err != nil {
+			return err
+		}
+		if err := mouse.Release(vkbCtx.tconn, mouse.LeftButton)(ctx); err != nil {
+			return err
+		}
+		pressed = false
+		return nil
+	})
 }
 
 // TapScreenTriggerVK returns an action that simulates tapping screen to trigger a virtual keyboard.

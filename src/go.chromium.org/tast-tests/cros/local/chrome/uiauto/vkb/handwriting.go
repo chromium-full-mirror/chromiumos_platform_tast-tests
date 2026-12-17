@@ -17,8 +17,10 @@ import (
 	"go.chromium.org/tast-tests/cros/local/chrome"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/mouse"
+	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/nodewith"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/role"
 	"go.chromium.org/tast-tests/cros/local/coords"
+	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
 	"go.chromium.org/tast/core/testing"
 )
@@ -170,8 +172,13 @@ func newStroke(path *path, minNumPoints int) *stroke {
 	// Get the extracted strokes from the path string in the SVG struct.
 	extractedStroke := parseStroke(path)
 
-	// Quotient and remainder are used to calculate the number of points required in between the original points.
 	length := len(extractedStroke.points)
+	if length <= 1 || length >= minNumPoints {
+		s.points = extractedStroke.points
+		return s
+	}
+
+	// Quotient and remainder are used to calculate the number of points required in between the original points.
 	quotient, remainder := (minNumPoints-length)/(length-1), (minNumPoints-length)%(length-1)
 
 	for i, p := range extractedStroke.points {
@@ -265,6 +272,12 @@ func (sg *strokeGroup) scale(canvasLoc coords.Rect) {
 	// Define the SVG file's width and height.
 	width := math.Floor(maxX - minX)
 	height := math.Ceil(maxY - minY)
+	if width <= 0 {
+		width = 1.0
+	}
+	if height <= 0 {
+		height = 1.0
+	}
 
 	// Initialise the width and height of strokeGroup which will be scaled.
 	sg.width = 1.0
@@ -292,14 +305,59 @@ func (sg *strokeGroup) scale(canvasLoc coords.Rect) {
 	}
 }
 
+// minScaledPointDistancePx is the minimum pixel distance between consecutive
+// points after scaling strokes onto the canvas. Dense SVGs can otherwise send
+// hundreds of sub-pixel mouse moves over CDP, moving <0.25 cm in >500 ms in
+// floating mode and tripping Longform's long-press word-selection gesture.
+const minScaledPointDistancePx = 4.0
+
+// downsample reduces consecutive points closer than minDist pixels while
+// preserving the first and last point of each stroke.
+func (sg *strokeGroup) downsample(minDist float64) {
+	if minDist <= 0 {
+		return
+	}
+	for i := range sg.strokes {
+		pts := sg.strokes[i].points
+		if len(pts) <= 2 {
+			continue
+		}
+		kept := make([]point, 0, len(pts))
+		kept = append(kept, pts[0])
+		last := pts[0]
+		for j := 1; j < len(pts)-1; j++ {
+			if math.Hypot(pts[j].x-last.x, pts[j].y-last.y) >= minDist {
+				kept = append(kept, pts[j])
+				last = pts[j]
+			}
+		}
+		kept = append(kept, pts[len(pts)-1])
+		sg.strokes[i].points = kept
+	}
+}
+
 // drawStrokes draws the strokes into the handwriting input.
 func drawStrokes(ctx context.Context, tconn *chrome.TestConn, sg *strokeGroup) error {
+	cleanupCtx := ctx
+	ctx, cancel := ctxutil.Shorten(ctx, 2*time.Second)
+	defer cancel()
+
+	pressed := false
+	defer func() {
+		if pressed {
+			if err := mouse.Release(tconn, mouse.LeftButton)(cleanupCtx); err != nil {
+				testing.ContextLog(cleanupCtx, "Failed to release mouse button during cleanup: ", err)
+			}
+		}
+	}()
+
 	// Draw the strokes into the handwriting input.
 	for _, s := range sg.strokes {
 		for i, p := range s.points {
-			// Mouse will be moved to each of the points to draw the stroke.
-			// If a stroke has n points, it will take n * 10ms to draw that stroke.
-			if err := mouse.Move(tconn, p.toCoordsPoint(), 10*time.Millisecond)(ctx); err != nil {
+			// Move immediately between downsampled points; each autotestPrivate
+			// RPC already paces pointer delivery without risking long-press
+			// timeouts on slow devices or narrow floating canvases.
+			if err := mouse.Move(tconn, p.toCoordsPoint(), 0)(ctx); err != nil {
 				return errors.Wrap(err, "failed to move mouse")
 			}
 			// Left mouse button should be pressed on only the first point of every stroke to start the stroke.
@@ -307,15 +365,72 @@ func drawStrokes(ctx context.Context, tconn *chrome.TestConn, sg *strokeGroup) e
 				if err := mouse.Press(tconn, mouse.LeftButton)(ctx); err != nil {
 					return errors.Wrap(err, "failed to click mouse")
 				}
+				pressed = true
 			}
 		}
 		// After going through all the points for a single stroke, release the left mouse button.
 		if err := mouse.Release(tconn, mouse.LeftButton)(ctx); err != nil {
 			return errors.Wrap(err, "failed to release mouse")
 		}
+		pressed = false
 	}
 
 	return nil
+}
+
+// resolveCanvasFinder returns the finder for the active handwriting canvas,
+// re-detecting if the Virtual Keyboard switched between Legacy ("hwt") and
+// Longform ("lfhwt") after NewHandwritingContext (e.g. once handwriting DLC
+// finishes installing, b/575745260).
+func (hwCtx *HandwritingContext) resolveCanvasFinder(ctx context.Context) *nodewith.Finder {
+	longformCanvas := NodeFinder.Role(role.Canvas).First()
+	legacyCanvas := NodeFinder.Role(role.Application).First()
+
+	detect := func(ctx context.Context) (*nodewith.Finder, bool) {
+		if hwCtx.isLongForm {
+			if hwCtx.ui.Exists(longformCanvas)(ctx) == nil {
+				return longformCanvas, true
+			}
+			if hwCtx.ui.Exists(NodeFinder.Attribute("htmlId", "hwt").First())(ctx) == nil {
+				testing.ContextLog(ctx, "Handwriting canvas switched to Legacy ('hwt'); updating handwriting context")
+				hwCtx.isLongForm = false
+				return legacyCanvas, true
+			}
+			return nil, false
+		}
+
+		if hwCtx.ui.Exists(legacyCanvas)(ctx) == nil {
+			return legacyCanvas, true
+		}
+		if hwCtx.ui.Exists(NodeFinder.Attribute("htmlId", "lfhwt").First())(ctx) == nil {
+			testing.ContextLog(ctx, "Handwriting canvas switched to Longform ('lfhwt'); updating handwriting context")
+			hwCtx.isLongForm = true
+			return longformCanvas, true
+		}
+		return nil, false
+	}
+
+	if finder, ok := detect(ctx); ok {
+		return finder
+	}
+
+	// Neither canvas exists right now (e.g. mid-transition between hwt and
+	// lfhwt). Poll briefly for either to appear before falling back.
+	var resolved *nodewith.Finder
+	_ = testing.Poll(ctx, func(ctx context.Context) error {
+		if finder, ok := detect(ctx); ok {
+			resolved = finder
+			return nil
+		}
+		return errors.New("handwriting canvas not found yet")
+	}, &testing.PollOptions{Timeout: 3 * time.Second, Interval: 200 * time.Millisecond})
+	if resolved != nil {
+		return resolved
+	}
+	if hwCtx.isLongForm {
+		return longformCanvas
+	}
+	return legacyCanvas
 }
 
 // drawStrokesFromFile returns an action drawing the strokes into the handwriting input.
@@ -340,20 +455,16 @@ func (hwCtx *HandwritingContext) drawStrokesFromFile(filePath string, numStrokes
 			sg.strokes = sg.strokes[0:numStrokes]
 		}
 
-		hwCanvasRole := role.Application
-		if hwCtx.isLongForm {
-			hwCanvasRole = role.Canvas
-		}
-
-		// Find the handwriting canvas location.
-		hwCanvasFinder := NodeFinder.Role(hwCanvasRole)
+		// Find the handwriting canvas location, re-detecting live hwt/lfhwt swaps.
+		hwCanvasFinder := hwCtx.resolveCanvasFinder(ctx)
 		loc, err := hwCtx.ui.Location(ctx, hwCanvasFinder)
 		if err != nil {
 			return errors.Wrapf(err, "failed to get location of %v", hwCanvasFinder)
 		}
 
-		// Scale the handwriting data in the structs to fit the handwriting input.
+		// Scale the handwriting data to fit the canvas and downsample dense points.
 		sg.scale(*loc)
+		sg.downsample(minScaledPointDistancePx)
 
 		// Draw the handwriting into the handwriting input.
 		if err := drawStrokes(ctx, hwCtx.tconn, sg); err != nil {
@@ -379,21 +490,28 @@ func (hwCtx *HandwritingContext) DrawFirstStrokeFromFile(filePath string) uiauto
 // ClearHandwritingCanvas returns an action that clears the handwriting canvas.
 // TODO(b/189277286): Add support to check whether a handwriting canvas is clear for a non-longform canvas.
 func (hwCtx *HandwritingContext) ClearHandwritingCanvas() uiauto.Action {
-	if !hwCtx.isLongForm {
-		return hwCtx.TapKey("backspace")
+	return func(ctx context.Context) error {
+		_ = hwCtx.resolveCanvasFinder(ctx)
+		if !hwCtx.isLongForm {
+			return hwCtx.TapKey("backspace")(ctx)
+		}
+		undoKey := KeyFinder.Name("undo")
+		waitForBackspaceAction := hwCtx.ui.WithTimeout(2 * time.Second).WaitUntilExists(KeyFinder.Name("backspace"))
+
+		// Undo key remains on the keyboard if the canvas is not clear in longform canvas.
+		return uiauto.IfSuccessThen(
+			hwCtx.ui.WithTimeout(time.Second).WaitUntilExists(undoKey),
+			hwCtx.ui.LeftClickUntil(undoKey, waitForBackspaceAction))(ctx)
 	}
-	undoKey := KeyFinder.Name("undo")
-	waitForBackspaceAction := hwCtx.ui.WithTimeout(500 * time.Millisecond).WaitUntilExists(KeyFinder.Name("backspace"))
-
-	// Undo key remains on the keyboard if the canvas is not clear in longform canvas.
-	return uiauto.IfSuccessThen(
-		hwCtx.ui.WithTimeout(time.Second).WaitUntilExists(undoKey),
-		hwCtx.ui.LeftClickUntil(undoKey, waitForBackspaceAction))
-
 }
 
 // WaitForHandwritingEngineReady returns an action that waits for the handwriting engine to become ready.
 func (hwCtx *HandwritingContext) WaitForHandwritingEngineReady(checkHandwritingEngineReady uiauto.Action) uiauto.Action {
-	return uiauto.NamedAction("Wait for handwriting engine ready",
-		hwCtx.ui.WithTimeout(time.Minute).RetrySilently(10, checkHandwritingEngineReady))
+	return uiauto.NamedAction("Wait for handwriting engine ready", func(ctx context.Context) error {
+		// Enforce the overall timeout via context because uiauto.Context.WithTimeout
+		// does not bound RetrySilently iterations.
+		waitCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
+		defer cancel()
+		return uiauto.RetrySilently(10, checkHandwritingEngineReady)(waitCtx)
+	})
 }
