@@ -258,12 +258,14 @@ func SuspendStress(ctx context.Context, s *testing.State) {
 				h.Servo.RunServoCommand(ctx, "fakedisconnect 100 1000")
 			}
 
-			waitConnectCtx, cancelWaitConnect = context.WithTimeout(ctx, 30*time.Second)
+			// ResetEthernetDongle runs after the first 10s connect attempt fails, and
+			// RTL8153B-2 carrier negotiation + DHCP backoff can take up to ~36s.
+			waitConnectCtx, cancelWaitConnect = context.WithTimeout(ctx, time.Minute)
 			defer cancelWaitConnect()
 			if err := testing.Poll(waitConnectCtx, func(ctx context.Context) error {
 				return h.WaitConnect(ctx, reconnectOpts...)
 			}, &testing.PollOptions{Interval: time.Second}); err != nil {
-				logFailure("Failed to reconnnect to DUT after waking and resetting servo usb", err, i)
+				logFailure("Failed to reconnect to DUT after waking and resetting servo usb", err, i)
 				retErr = err
 			}
 		}()
@@ -294,6 +296,11 @@ func SuspendStress(ctx context.Context, s *testing.State) {
 
 		// if something went wrong during some iteration, reset so other iterations remain independent.
 		if len(failures[i]) > 0 {
+			if h.DUT.Connected(ctx) {
+				syncCtx, cancelSync := context.WithTimeout(ctx, 5*time.Second)
+				_ = h.DUT.Conn().CommandContext(syncCtx, "sync").Run()
+				cancelSync()
+			}
 			// Don't ignore these errors as they likely indicate that DUT is offline after iteration.
 			s.Log("Resetting DUT due to errors on this iteration")
 			if err := h.Servo.SetPowerState(ctx, servo.PowerStateReset); err != nil {
