@@ -132,7 +132,7 @@ func ConsecutiveBoot(ctx context.Context, s *testing.State) {
 		return nil
 	}
 
-	shutdownWithPowerButton := func() error {
+	shutdownWithPowerButton := func(ctx context.Context) error {
 		s.Log("Pressing power key until device shuts down")
 		if err := h.Servo.KeypressWithDuration(ctx, servo.PowerKey, servo.Dur(h.Config.HoldPwrButtonPowerOff)); err != nil {
 			return errors.Wrap(err, "failed to press power key")
@@ -140,7 +140,15 @@ func ConsecutiveBoot(ctx context.Context, s *testing.State) {
 		return nil
 	}
 
-	shutdownWithShutdownCmd := func() error {
+	shutdownWithShutdownCmd := func(ctx context.Context) error {
+		if !h.DUT.Connected(ctx) {
+			s.Log("DUT SSH not connected before shutdown; reconnecting")
+			waitCtx, cancelWait := context.WithTimeout(ctx, time.Minute)
+			defer cancelWait()
+			if err := h.WaitConnect(waitCtx, firmware.ResetEthernetDongle); err != nil {
+				return errors.Wrap(err, "failed to reconnect to DUT before shutdown")
+			}
+		}
 		s.Log("Sending `/sbin/shutdown -P now` to shutdown dut")
 		shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
@@ -152,7 +160,7 @@ func ConsecutiveBoot(ctx context.Context, s *testing.State) {
 		return nil
 	}
 
-	var shutdownFunc func() error
+	var shutdownFunc func(context.Context) error
 	if testArgs.bootMethod == consecutiveBootWithPowerBtn {
 		shutdownFunc = shutdownWithPowerButton
 	} else if testArgs.bootMethod == consecutiveBootWithShutdownCmd {
@@ -253,7 +261,7 @@ func ConsecutiveBoot(ctx context.Context, s *testing.State) {
 		}
 
 		if err := testing.Poll(ctx, func(ctx context.Context) error {
-			if err := shutdownFunc(); err != nil {
+			if err := shutdownFunc(ctx); err != nil {
 				s.Log("Error in shutdown func: ", err)
 				return errors.Wrap(err, "error in shutdown func")
 			}
@@ -292,6 +300,7 @@ func ConsecutiveBoot(ctx context.Context, s *testing.State) {
 		}
 
 		// Wrap in func so ctx cancel defer executes immediately after this block.
+		connected := true
 		func() {
 			reconnectTimeout := h.Config.DelayRebootToPing
 			if pv.BootMode == fwCommon.BootModeDev {
@@ -302,22 +311,25 @@ func ConsecutiveBoot(ctx context.Context, s *testing.State) {
 			defer cancelWaitConnect()
 			if err := h.WaitConnect(waitConnectCtx, firmware.ResetEthernetDongle); err != nil {
 				logFailure(errors.Wrap(err, "failed to wait for device to connect"), i, &failToConnectToDUT)
+				connected = false
 			}
 		}()
 
-		// Make sure boot mode is preserved over reboot.
-		s.Log("Verifying boot mode is ", pv.BootMode)
-		if err := verifyBootMode(pv.BootMode); err != nil {
-			logFailure(errors.Wrap(err, "failed boot mode check"), i, &incorrectBootMode)
-		}
+		if connected {
+			// Make sure boot mode is preserved over reboot.
+			s.Log("Verifying boot mode is ", pv.BootMode)
+			if err := verifyBootMode(pv.BootMode); err != nil {
+				logFailure(errors.Wrap(err, "failed boot mode check"), i, &incorrectBootMode)
+			}
 
-		s.Log("Verifying boot id changed over reboot")
-		if newBootID, err := h.Reporter.BootID(ctx); err != nil {
-			logFailure(errors.Wrap(err, "failed to get boot id"), i, &badBootID)
-		} else if newBootID == bootID {
-			logFailure(errors.Wrap(err, "unexpectedly got same boot id over reboot"), i, &badBootID)
-		} else {
-			bootID = newBootID
+			s.Log("Verifying boot id changed over reboot")
+			if newBootID, err := h.Reporter.BootID(ctx); err != nil {
+				logFailure(errors.Wrap(err, "failed to get boot id"), i, &badBootID)
+			} else if newBootID == bootID {
+				logFailure(errors.Wrap(err, "unexpectedly got same boot id over reboot"), i, &badBootID)
+			} else {
+				bootID = newBootID
+			}
 		}
 
 		if !expectECReboot {
@@ -333,50 +345,52 @@ func ConsecutiveBoot(ctx context.Context, s *testing.State) {
 			priorECTime = ecTime
 		}
 
-		if hasCustomCmd {
-			s.Logf("Running provided custom command %q after reboot #%d", customCmd, i+1)
-			if out, err := h.DUT.Conn().CommandContext(ctx, "sh", "-c", customCmd).CombinedOutput(ssh.DumpLogOnError); err != nil {
-				logFailure(errors.Wrap(err, "error running custom cmd"), i, &customCmdFailed)
-			} else {
-				s.Log("cmd output:", string(out))
-			}
-		}
-
-		if testArgs.bootMethod == consecutiveBootWithPowerBtn {
-			// Wait for powerd to be running so power key press will be recognized.
-			if err := testing.Poll(ctx, func(ctx context.Context) error {
-				out, err := h.DUT.Conn().CommandContext(ctx, "status", "powerd").Output(ssh.DumpLogOnError)
-				if err != nil {
-					return errors.Wrap(err, "failed to get powerd status")
+		if connected {
+			if hasCustomCmd {
+				s.Logf("Running provided custom command %q after reboot #%d", customCmd, i+1)
+				if out, err := h.DUT.Conn().CommandContext(ctx, "sh", "-c", customCmd).CombinedOutput(ssh.DumpLogOnError); err != nil {
+					logFailure(errors.Wrap(err, "error running custom cmd"), i, &customCmdFailed)
+				} else {
+					s.Log("cmd output:", string(out))
 				}
-				if !strings.Contains(string(out), "powerd start/running") {
-					return errors.Errorf("expected powerd to be running, actual status was %q", string(out))
-				}
-				return nil
-
-			}, &testing.PollOptions{
-				Timeout:  15 * time.Second,
-				Interval: 2 * time.Second,
-			}); err != nil {
-				logFailure(errors.Wrap(err, "failed to wait for powerd to start"), i, &powerdFailed)
 			}
-		}
 
-		if checkCrash {
-			s.Log("Checking for unexpected EC crashes over reboot")
-			crashes, err := h.GetNewECCrashes(ctx)
-			if err != nil {
-				s.Log("Failed to check for new ec crashes on iteration ", i+1)
-			}
-			if len(crashes) != 0 {
-				logFailure(errors.New("caught unexpected EC crash"), i, &ecCrashes)
-				for crashName := range crashes {
-					logPath := firmware.ECCrashBaseDir + crashName + ".eccrash"
-					out, err := h.Reporter.CatFile(ctx, logPath)
+			if testArgs.bootMethod == consecutiveBootWithPowerBtn {
+				// Wait for powerd to be running so power key press will be recognized.
+				if err := testing.Poll(ctx, func(ctx context.Context) error {
+					out, err := h.DUT.Conn().CommandContext(ctx, "status", "powerd").Output(ssh.DumpLogOnError)
 					if err != nil {
-						s.Logf("Failed to read .eccrash file %s to print in log", logPath)
+						return errors.Wrap(err, "failed to get powerd status")
 					}
-					s.Logf("!!!WARNING: Detected unexpected EC crash on iteration %d!!!: %v", i+1, string(out))
+					if !strings.Contains(string(out), "powerd start/running") {
+						return errors.Errorf("expected powerd to be running, actual status was %q", string(out))
+					}
+					return nil
+
+				}, &testing.PollOptions{
+					Timeout:  15 * time.Second,
+					Interval: 2 * time.Second,
+				}); err != nil {
+					logFailure(errors.Wrap(err, "failed to wait for powerd to start"), i, &powerdFailed)
+				}
+			}
+
+			if checkCrash {
+				s.Log("Checking for unexpected EC crashes over reboot")
+				crashes, err := h.GetNewECCrashes(ctx)
+				if err != nil {
+					s.Log("Failed to check for new ec crashes on iteration ", i+1)
+				}
+				if len(crashes) != 0 {
+					logFailure(errors.New("caught unexpected EC crash"), i, &ecCrashes)
+					for crashName := range crashes {
+						logPath := firmware.ECCrashBaseDir + crashName + ".eccrash"
+						out, err := h.Reporter.CatFile(ctx, logPath)
+						if err != nil {
+							s.Logf("Failed to read .eccrash file %s to print in log", logPath)
+						}
+						s.Logf("!!!WARNING: Detected unexpected EC crash on iteration %d!!!: %v", i+1, string(out))
+					}
 				}
 			}
 		}
