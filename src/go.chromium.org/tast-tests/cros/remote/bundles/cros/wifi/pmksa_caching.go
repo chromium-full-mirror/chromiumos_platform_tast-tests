@@ -12,6 +12,7 @@ import (
 
 	"github.com/golang/protobuf/ptypes/empty"
 
+	labapi "go.chromium.org/chromiumos/config/go/test/lab/api"
 	"go.chromium.org/tast-tests/cros/common/crypto/certificate"
 	"go.chromium.org/tast-tests/cros/common/shillconst"
 	"go.chromium.org/tast-tests/cros/common/tbdep"
@@ -67,8 +68,9 @@ func init() {
 					authAlgo: wpa.AuthAlgoOpen,
 					checkEap: true,
 				},
-				Fixture:         wificell.FixtureID(wificell.TFFeaturesNone),
-				VariantCategory: `{"name": "WifiBtChipset_Soc_Kernel"}`,
+				ExtraTestBedDeps: tbdep.WifiRouterFeatures(labapi.WifiRouterFeature_WIFI_ROUTER_FEATURE_NOT_U6PLUS_ROUTER),
+				Fixture:          wificell.FixtureID(wificell.TFFeaturesNone),
+				VariantCategory:  `{"name": "WifiBtChipset_Soc_Kernel"}`,
 			},
 			{
 				Name:              "8021xwpa3",
@@ -83,8 +85,9 @@ func init() {
 					authAlgo: wpa.AuthAlgoOpen,
 					checkEap: true,
 				},
-				Fixture:         wificell.FixtureID(wificell.TFFeaturesNone),
-				VariantCategory: `{"name": "WifiBtChipset_Soc_Kernel"}`,
+				ExtraTestBedDeps: tbdep.WifiRouterFeatures(labapi.WifiRouterFeature_WIFI_ROUTER_FEATURE_NOT_U6PLUS_ROUTER),
+				Fixture:          wificell.FixtureID(wificell.TFFeaturesNone),
+				VariantCategory:  `{"name": "WifiBtChipset_Soc_Kernel"}`,
 			},
 			{
 				Name:              "sae",
@@ -99,8 +102,9 @@ func init() {
 					),
 					authAlgo: wpa.AuthAlgoSAE,
 				},
-				Fixture:         wificell.FixtureID(wificell.TFFeaturesNone),
-				VariantCategory: `{"name": "WifiBtChipset_Soc_Kernel"}`,
+				ExtraTestBedDeps: tbdep.WifiRouterFeatures(labapi.WifiRouterFeature_WIFI_ROUTER_FEATURE_NOT_U6PLUS_ROUTER),
+				Fixture:          wificell.FixtureID(wificell.TFFeaturesNone),
+				VariantCategory:  `{"name": "WifiBtChipset_Soc_Kernel"}`,
 			},
 			{
 				Name:              "ftsae",
@@ -116,8 +120,9 @@ func init() {
 					),
 					authAlgo: wpa.AuthAlgoFT,
 				},
-				Fixture:         wificell.FixtureID(wificell.TFFeaturesBridgeAndVeth),
-				VariantCategory: `{"name": "WifiBtChipset_Soc_Kernel"}`,
+				ExtraTestBedDeps: tbdep.WifiRouterFeatures(labapi.WifiRouterFeature_WIFI_ROUTER_FEATURE_NOT_U6PLUS_ROUTER),
+				Fixture:          wificell.FixtureID(wificell.TFFeaturesBridgeAndVeth),
+				VariantCategory:  `{"name": "WifiBtChipset_Soc_Kernel"}`,
 			},
 			// wpa_supplicant disables PMKSA caching with FT-EAP by default due
 			// to known interoperability issues with APs
