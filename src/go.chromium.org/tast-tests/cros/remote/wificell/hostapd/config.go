@@ -243,7 +243,8 @@ const (
 	EHTChWidth80Plus80
 	EHTChWidth160Plus80
 	EHTChWidth160Plus160
-	EHTChWidth320
+	// Matches CONF_OPER_CHWIDTH_320MHZ in hostapd (src/common/defs.h).
+	EHTChWidth320 EHTChWidthEnum = 9
 )
 
 // EHTCap is the type for specifying EHT capabilities in hostapd config (eht_capab=).
@@ -887,11 +888,11 @@ func (c *Config) Format(iface, ctrlPath string) (string, error) {
 		configure("he_oper_chwidth", strconv.Itoa(int(chWidth)))
 
 		centerChannel := c.HECenterChannel
-		if c.is80211be() {
-			centerChannel = c.EHTCenterChannel
+		if c.is80211be() && centerChannel == 0 && c.EHTCenterChannel != 0 {
+			centerChannel = ehtToHECenterChannel(c.Channel, c.EHTChWidth, c.EHTCenterChannel)
 		}
 		if centerChannel != 0 {
-			configure("he_oper_centr_freq_seg0_idx", strconv.Itoa(c.HECenterChannel))
+			configure("he_oper_centr_freq_seg0_idx", strconv.Itoa(centerChannel))
 		}
 		if c.Mode == Mode80211axPure {
 			configure("require_he", "1")
@@ -1536,13 +1537,26 @@ func ehtToHEChWidth(w EHTChWidthEnum) HEChWidthEnum {
 	switch w {
 	case EHTChWidth80:
 		return HEChWidth80
-	case EHTChWidth160:
+	case EHTChWidth160, EHTChWidth320:
 		return HEChWidth160
 	case EHTChWidth80Plus80:
 		return HEChWidth80Plus80
 	default:
 		return HEChWidth20Or40
 	}
+}
+
+// ehtToHECenterChannel maps an EHT center channel to the corresponding HE
+// center channel. For 320 MHz channels, HE caps at 160 MHz, so this returns
+// the center of the primary 160 MHz subchannel containing channel.
+func ehtToHECenterChannel(channel int, w EHTChWidthEnum, ehtCenter int) int {
+	if w == EHTChWidth320 {
+		if channel < ehtCenter {
+			return ehtCenter - 16
+		}
+		return ehtCenter + 16
+	}
+	return ehtCenter
 }
 
 func (c *Config) validateCenterChannel6GHz() error {
