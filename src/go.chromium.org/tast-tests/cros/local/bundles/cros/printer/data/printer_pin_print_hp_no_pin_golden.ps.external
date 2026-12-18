@@ -1,5 +1,5 @@
 {
-  "url": "gs://chromiumos-test-assets-public/tast/cros/printer/printer_pin_print_hp_no_pin_golden_20260529.ps",
-  "size": 176295,
-  "sha256sum": "2dd4e8f0a880635bbfdcddda47a057de9655807b5563c6e37f332cfc4f0d23c0"
+  "url": "gs://chromiumos-test-assets-public/tast/cros/printer/printer_pin_print_hp_no_pin_golden_20261217.ps",
+  "size": 176096,
+  "sha256sum": "2adecfac6a2ab0562125b0c362e7a1040e88f825781e9d3e086deab11ae65de2"
 }
