@@ -21,6 +21,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"go.chromium.org/tast-tests/cros/common/servo"
+	"go.chromium.org/tast/core/dut"
 	"go.chromium.org/tast/core/errors"
 )
 
@@ -873,5 +874,79 @@ func TestECConsoleResetFlagsPattern(t *gotesting.T) {
 				t.Errorf("got reset flags %q, want %q", m[1], tc.want)
 			}
 		})
+	}
+}
+
+func TestWaitConnectPeriodicEthernetDongleReset(t *gotesting.T) {
+	origInterval := ethDongleResetInterval
+	origRetryDelay := waitConnectRetryDelay
+	ethDongleResetInterval = 40 * time.Millisecond
+	waitConnectRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		ethDongleResetInterval = origInterval
+		waitConnectRetryDelay = origRetryDelay
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	var resetTimes []time.Time
+	onCount := 0
+	fs := newFakeServod(map[string]string{
+		string(servo.DutEthPwrEn): string(servo.On),
+	})
+	fs.onSet = func(ctrl, val string, controls map[string]string) error {
+		controls[ctrl] = val
+		if ctrl == string(servo.DutEthPwrEn) {
+			if val == string(servo.Off) {
+				resetTimes = append(resetTimes, time.Now())
+			} else if val == string(servo.On) {
+				onCount++
+				if onCount >= 2 {
+					cancel()
+				}
+			}
+		}
+		return nil
+	}
+	defer fs.close()
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen failed: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	ln.Close()
+
+	d, err := dut.New(closedAddr, "", "", "", nil)
+	if err != nil {
+		t.Fatalf("dut.New failed: %v", err)
+	}
+
+	h := NewHelperWithoutDUT("", fs.spec(), "", "")
+	h.DUT = d
+	defer h.CloseServo(context.Background())
+
+	if err := h.WaitConnect(ctx, ResetEthernetDongle); err == nil {
+		t.Fatal("WaitConnect unexpectedly succeeded against closed port")
+	}
+
+	fs.mu.Lock()
+	gotLog := append([]string(nil), fs.setLog...)
+	gotTimes := append([]time.Time(nil), resetTimes...)
+	fs.mu.Unlock()
+
+	wantLog := []string{
+		"dut_eth_pwr_en:off", "dut_eth_pwr_en:on",
+		"dut_eth_pwr_en:off", "dut_eth_pwr_en:on",
+	}
+	if diff := cmp.Diff(wantLog, gotLog); diff != "" {
+		t.Fatalf("WaitConnect servod set log mismatch (-want +got):\n%s", diff)
+	}
+	if len(gotTimes) != 2 {
+		t.Fatalf("got %d dongle resets, want 2", len(gotTimes))
+	}
+	if elapsed := gotTimes[1].Sub(gotTimes[0]); elapsed < ethDongleResetInterval {
+		t.Errorf("second dongle reset happened after %v, want >= %v", elapsed, ethDongleResetInterval)
 	}
 }

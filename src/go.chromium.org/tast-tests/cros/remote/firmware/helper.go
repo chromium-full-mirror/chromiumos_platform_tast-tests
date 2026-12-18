@@ -157,9 +157,9 @@ const (
 	// in the process of waking up from hibernation.
 	FromHibernation WaitConnectOption = iota
 
-	// ResetEthernetDongle power-cycles the servo ethernet dongle once,
-	// after the first failed connection attempt, to speed up reconnecting;
-	// it is a no-op if the DUT connects on the first try.
+	// ResetEthernetDongle power-cycles the servo ethernet dongle after the first
+	// failed connection attempt and periodically if connection continues to fail,
+	// to speed up reconnecting; it is a no-op if the DUT connects on the first try.
 	ResetEthernetDongle
 
 	// SkipPDRoleSnk skips setting pd role as snk if setting
@@ -1018,12 +1018,19 @@ func wcOptsContain(opts []WaitConnectOption, contained WaitConnectOption) bool {
 	return false
 }
 
+var (
+	// waitConnectRetryDelay is the delay between WaitConnect retry attempts.
+	waitConnectRetryDelay = time.Second
+	// ethDongleResetInterval is the minimum interval between periodic
+	// ResetServoEthernetDongle retries in WaitConnect (above the ~36s
+	// RTL8153B-2 DHCP backoff recovery band so in-progress recovery is not cut short).
+	ethDongleResetInterval = 45 * time.Second
+)
+
 // WaitConnect is similar to DUT.WaitConnect, except that it works with RO EC firmware.
 // Pass a context with a deadline if you don't want to wait forever.
 // If --var noSSH=true is set, this degrades to waiting for S0 + a sleep.
 func (h *Helper) WaitConnect(ctx context.Context, opts ...WaitConnectOption) error {
-	const reconnectRetryDelay = time.Second
-
 	deadline, ok := ctx.Deadline()
 	if ok {
 		totalWaitTime := time.Until(deadline)
@@ -1045,6 +1052,7 @@ func (h *Helper) WaitConnect(ctx context.Context, opts ...WaitConnectOption) err
 	testing.ContextLogf(ctx, "Waiting for %s to connect", h.DUT.HostName())
 	dfpFailures := 0
 	resetDongle := wcOptsContain(opts, ResetEthernetDongle)
+	var lastDongleReset time.Time
 	for {
 		deadline, ok := ctx.Deadline()
 		if ok {
@@ -1082,15 +1090,16 @@ func (h *Helper) WaitConnect(ctx context.Context, opts ...WaitConnectOption) err
 		}
 		// Resetting ethernet dongle might speed up connection to the dut.
 		// At the moment, it seems that only servo v4.1 supports this feature.
-		if resetDongle {
-			resetDongle = false
+		canRetry := ctx.Err() == nil && (!ok || time.Until(deadline) >= 2*time.Second)
+		if resetDongle && (lastDongleReset.IsZero() || (canRetry && time.Since(lastDongleReset) >= ethDongleResetInterval)) {
 			if err := h.ResetServoEthernetDongle(ctx); err != nil {
 				testing.ContextLog(ctx, "Failed to reset ethernet dongle: ", err)
 			}
+			lastDongleReset = time.Now()
 		}
 
 		select {
-		case <-time.After(reconnectRetryDelay):
+		case <-time.After(waitConnectRetryDelay):
 		case <-ctx.Done():
 			if err.Error() == ctx.Err().Error() {
 				return err
