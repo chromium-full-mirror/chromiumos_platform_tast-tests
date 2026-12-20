@@ -498,10 +498,16 @@ func (hwCtx *HandwritingContext) ClearHandwritingCanvas() uiauto.Action {
 		undoKey := KeyFinder.Name("undo")
 		waitForBackspaceAction := hwCtx.ui.WithTimeout(2 * time.Second).WaitUntilExists(KeyFinder.Name("backspace"))
 
-		// Undo key remains on the keyboard if the canvas is not clear in longform canvas.
-		return uiauto.IfSuccessThen(
-			hwCtx.ui.WithTimeout(time.Second).WaitUntilExists(undoKey),
-			hwCtx.ui.LeftClickUntil(undoKey, waitForBackspaceAction))(ctx)
+		// Wait for the Longform undo key to finish fading in (which can lag
+		// behind text appearing in the input field during WASM cold start) and
+		// click it until the canvas returns to editing mode (backspace visible).
+		// Return an error instead of silently succeeding if undo never appears,
+		// so WaitForHandwritingEngineReady retries instead of leaving a warm-up
+		// stroke on the canvas.
+		if err := hwCtx.ui.WithTimeout(5 * time.Second).WaitForLocation(undoKey)(ctx); err != nil {
+			return errors.Wrap(err, "failed waiting for longform undo key")
+		}
+		return hwCtx.ui.LeftClickUntil(undoKey, waitForBackspaceAction)(ctx)
 	}
 }
 
