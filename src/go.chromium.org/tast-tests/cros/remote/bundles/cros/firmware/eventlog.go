@@ -344,8 +344,9 @@ func Eventlog(ctx context.Context, s *testing.State) {
 		}
 		s.Log("Reconnected to DUT")
 	} else if param.ecPanic {
-		oldCheckECCrash := h.CheckECCrash
-		defer func() { h.CheckECCrash = oldCheckECCrash }()
+		// Skip checking for EC crashes in this test because it crashes intentionally.
+		// Leave CheckECCrash false through PostTest; FirmwareBase.Reset re-enables it
+		// for subsequent tests.
 		h.CheckECCrash = false
 
 		if err := h.Servo.RemoveCCDWatchdogs(ctx); err != nil {
