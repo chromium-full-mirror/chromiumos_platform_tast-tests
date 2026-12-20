@@ -355,10 +355,8 @@ func Eventlog(ctx context.Context, s *testing.State) {
 		if err := h.Servo.RunECCommand(ctx, "crash divzero"); err != nil {
 			s.Log("RunECCommand returned error (expected due to EC reset): ", err)
 		}
-		s.Log("Powering on AP via Servo after EC panic")
-		if err := h.Servo.SetPowerState(ctx, servo.PowerStateOn); err != nil {
-			s.Fatal("Failed to power on AP via Servo: ", err)
-		}
+		// The EC powers the AP back on by itself after a panic reset, so do not
+		// send it console commands or press the power button while it reboots.
 		s.Log("Waiting for DUT to become unreachable")
 		h.CloseRPCConnection(ctx)
 
