@@ -101,6 +101,12 @@ func init() {
 				ExtraAttr: []string{"group:cuj", "cuj_experimental"},
 			},
 			{
+				Name:      "omnibox_popup_shared",
+				Val:       deskscuj.TestParam{Omnibox: true},
+				Fixture:   "loggedInToCUJUserWebUIOmniboxPopupShared",
+				ExtraAttr: []string{"group:cuj", "cuj_experimental"},
+			},
+			{
 				Name:      "omnibox_full_popup",
 				Val:       deskscuj.TestParam{Omnibox: true},
 				Fixture:   "loggedInToCUJUserWebUIOmniboxFullPopupEnabledOnly",

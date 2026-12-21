@@ -259,6 +259,9 @@ func omniboxMetricConfigs() []cujrecorder.MetricConfig {
 	ms := func(name string) {
 		configs = append(configs, cujrecorder.NewDistributionMetricConfig(name, "ms", perf.SmallerIsBetter))
 	}
+	count := func(name string) {
+		configs = append(configs, cujrecorder.NewDistributionMetricConfig(name, "count", perf.SmallerIsBetter))
+	}
 	// The popup variants log under Omnibox.Popup.<variant>: WebUI is the
 	// classic WebUI popup, FullWebUI the full WebUI popup and Aim the AI
 	// Mode popup.
@@ -266,6 +269,8 @@ func omniboxMetricConfigs() []cujrecorder.MetricConfig {
 		p := "Omnibox.Popup." + variant
 		ms(p + ".ShowToPaint.Duration")
 		ms(p + ".ShowToPaint.Duration.FirstShow")
+		ms(p + ".ShowToPaint.Duration.FirstShow.Created")
+		ms(p + ".ShowToPaint.Duration.FirstShow.Taken")
 		ms(p + ".ContentReady.Duration")
 		ms(p + ".ContentReady.Duration.FirstShow")
 		// Informational only: on R157 this overflows for popups that
@@ -274,8 +279,13 @@ func omniboxMetricConfigs() []cujrecorder.MetricConfig {
 		configs = append(configs,
 			cujrecorder.NewEnumCustomMetricConfig(p+".CrashRecovery", nil, nil),
 			cujrecorder.NewEnumCustomMetricConfig(p+".RendererProcessGoneStatus", nil, nil),
+			cujrecorder.NewDistributionMetricConfig(p+".Shared.MoveDuration", "microseconds", perf.SmallerIsBetter),
+			cujrecorder.NewEnumCustomMetricConfig(p+".Shared.ContentSource", nil, nil),
 		)
+		count(p + ".Shared.CopiesDroppedOnHide")
 	}
+	// Number of idle shared Omnibox popups dropped due to memory pressure.
+	count("Omnibox.Popup.Shared.IdlePopupsDroppedOnMemoryPressure")
 	// Optional until crrev/c/8528499 is in the image. Histograms without
 	// samples are not reported.
 	ms("Ash.Window.InitToFirstPresentation.Browser")

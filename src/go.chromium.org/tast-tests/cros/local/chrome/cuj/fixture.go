@@ -1108,7 +1108,10 @@ func init() {
 	//     WebUIOmniboxAimPopup enabled.
 	//  4. WebUIOmniboxPopupEnabledAndOptimized: config 2 with
 	//     WebUIOmniboxOptimizationFeatures enabled.
-	//  5. WebUIOmniboxFullPopupEnabledAndOptimized: config 3 with
+	//  5. WebUIOmniboxPopupShared: config 4 with
+	//     OmniboxWebUIPopupShareAcrossWindows enabled.
+	//     Only the loggedInToCUJUserDisableARC variant is provided.
+	//  6. WebUIOmniboxFullPopupEnabledAndOptimized: config 3 with
 	//     WebUIOmniboxOptimizationFeatures enabled.
 	// Every feature that a config doesn't enable is explicitly disabled.
 	testing.AddFixture(&testing.Fixture{
@@ -1214,6 +1217,37 @@ func init() {
 					WebUIOmniboxFullPopupFeature,
 					WebUIOmniboxMergeFullAndAimPopupsFeature,
 					OmniboxWebUIPopupShareAcrossWindowsFeature,
+				),
+				chrome.EnableFeatures(WebUIOmniboxOptimizationFeatures...),
+			},
+			disableARC: true,
+		},
+		Parent:          "prepareForCUJ",
+		SetUpTimeout:    setUpTimeout,
+		ResetTimeout:    resetTimeout,
+		TearDownTimeout: resetTimeout,
+		PreTestTimeout:  CPUStabilizationTimeout,
+		PostTestTimeout: postTestTimeout,
+	})
+	testing.AddFixture(&testing.Fixture{
+		Name: "loggedInToCUJUserWebUIOmniboxPopupShared",
+		Desc: "Variant of loggedInToCUJUserWebUIOmniboxPopupEnabledAndOptimized with OmniboxWebUIPopupShareAcrossWindows enabled",
+		Contacts: []string{
+			"chicheny@google.com",
+			"vincentchiang@chromium.org",
+			"cros-sw-perf@google.com",
+		},
+		BugComponent: "b:1045832", // ChromeOS > Software > Performance > TPS
+		Impl: &loggedInToCUJUserFixture{
+			chromeExtraOpts: []chrome.Option{
+				chrome.EnableFeatures(
+					WebUIOmniboxPopupFeature,
+					WebUIOmniboxAimPopupFeature,
+					OmniboxWebUIPopupShareAcrossWindowsFeature,
+				),
+				chrome.DisableFeatures(
+					WebUIOmniboxFullPopupFeature,
+					WebUIOmniboxMergeFullAndAimPopupsFeature,
 				),
 				chrome.EnableFeatures(WebUIOmniboxOptimizationFeatures...),
 			},
