@@ -135,7 +135,8 @@ func (e GpioEvents) FindFirst(name ti50.GpioName, edge GpioEdge) *GpioEvent {
 func (e GpioEvents) FindLast(name ti50.GpioName, edge GpioEdge) (match *GpioEvent) {
 	for _, event := range e.Events[name] {
 		if event.Edge == edge {
-			match = &event
+			var eventCopy = event
+			match = &eventCopy
 		}
 	}
 	return match
@@ -146,8 +147,8 @@ func (e GpioEvents) FindLast(name ti50.GpioName, edge GpioEdge) (match *GpioEven
 func (e GpioEvents) FindLastBefore(target GpioEvent, name ti50.GpioName) (match *GpioEvent) {
 	for _, event := range e.Events[name] {
 		if event.TimestampUS < target.TimestampUS {
-			var copy = event
-			match = &copy
+			var eventCopy = event
+			match = &eventCopy
 		}
 	}
 	return match
@@ -158,7 +159,8 @@ func (e GpioEvents) FindLastBefore(target GpioEvent, name ti50.GpioName) (match 
 func (e GpioEvents) FindFirstAfter(target GpioEvent, name ti50.GpioName) *GpioEvent {
 	for _, event := range e.Events[name] {
 		if event.TimestampUS > target.TimestampUS {
-			return &event
+			var eventCopy = event
+			return &eventCopy
 		}
 	}
 	return nil
