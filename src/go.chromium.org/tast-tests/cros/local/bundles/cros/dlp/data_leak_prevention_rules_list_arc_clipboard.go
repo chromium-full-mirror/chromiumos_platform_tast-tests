@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"go.chromium.org/tast-tests/cros/common/android/ui"
+	"go.chromium.org/tast-tests/cros/common/pci"
 	policyBlob "go.chromium.org/tast-tests/cros/common/policy"
 	"go.chromium.org/tast-tests/cros/common/policy/fakedms"
 	"go.chromium.org/tast-tests/cros/local/arc"
@@ -32,6 +33,9 @@ func init() {
 		},
 		BugComponent: "b:892101",
 		SoftwareDeps: []string{"chrome", "android_vm"},
+		SearchFlags: []*testing.StringPair{
+			pci.SearchFlag(&policyBlob.ArcEnabled{}, pci.Served),
+		},
 		Attr: []string{
 			"group:golden_tier_secondary",
 			"group:release-health",
@@ -54,6 +58,7 @@ func DataLeakPreventionRulesListArcClipboard(ctx context.Context, s *testing.Sta
 	// Update the policy blob.
 	pb := policyBlob.NewBlob()
 	pb.AddPolicies(policy.PopulateClipboardBlockArcPolicy(sourceServer.URL + path))
+	pb.AddPolicy(&policyBlob.ArcEnabled{Val: true})
 	if err := fakeDMS.WritePolicyBlob(pb); err != nil {
 		s.Fatal("Failed to write policies to FakeDMS: ", err)
 	}
