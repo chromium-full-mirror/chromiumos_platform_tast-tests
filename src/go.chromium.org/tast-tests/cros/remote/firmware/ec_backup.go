@@ -781,7 +781,9 @@ func BackupECFirmware(ctx context.Context, h *Helper) (*BackupState, error) {
 	backupState := BackupState{
 		dut: h.DUT,
 	}
-	if gbbFlags, err := fwCommon.GetGBBFlags(ctx, h.DUT); err == nil {
+	if gbbFlags, err := fwCommon.GetGBBFlags(ctx, h.DUT); err != nil {
+		testing.ContextLog(ctx, "Failed to read initial GBB flags: ", err)
+	} else {
 		backupState.origDisableSync = fwCommon.GBBFlagsContains(gbbFlags, fwpb.GBBFlag_DISABLE_EC_SOFTWARE_SYNC)
 	}
 
