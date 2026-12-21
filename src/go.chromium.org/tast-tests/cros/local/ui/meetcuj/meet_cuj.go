@@ -1426,11 +1426,15 @@ func Run(ctx context.Context, meet MeetTest, cr *chrome.Chrome, testCaseVar func
 		}
 
 		info := cujrecorder.WebRTCMetricInfo[hist.Name]
+		val := float64(hist.Sum)
+		if info.Average {
+			val = float64(hist.Sum) / float64(count)
+		}
 		pv.Set(perf.Metric{
 			Name:      hist.Name,
 			Unit:      info.Unit,
 			Direction: info.Direction,
-		}, float64(hist.Sum))
+		}, val)
 
 		var bucketMinima []float64
 		var bucketMaxima []float64
