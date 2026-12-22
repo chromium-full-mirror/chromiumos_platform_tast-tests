@@ -45,6 +45,7 @@ const (
 	altClickAndSixPackCustomization
 	lobster
 	orca
+	orcaWithMagicBoost
 	picker
 	withoutAssistMultiword
 	scannerDogfood
@@ -284,7 +285,7 @@ func init() {
 			"essential-inputs-team@google.com",
 		},
 		BugComponent:    "b:95887",
-		Impl:            inputsFixture(clamshellMode, false, true, orca),
+		Impl:            inputsFixture(clamshellMode, false, true, orcaWithMagicBoost),
 		SetUpTimeout:    chrome.LoginTimeout,
 		PreTestTimeout:  preTestTimeout,
 		PostTestTimeout: postTestTimeout,
@@ -501,6 +502,9 @@ func (f *inputsFixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) int
 			opts = append(opts, chrome.ExtraArgs("--enable-features=AltClickAndSixPackCustomization"))
 		case orca:
 			opts = append(opts, chrome.ExtraArgs("--enable-features=OrcaDogfood,MantaService"))
+		case orcaWithMagicBoost:
+			opts = append(opts, chrome.EnableFeatures("OrcaDogfood", "MantaService", "Mahi", "FeatureManagementMahi"))
+			opts = append(opts, chrome.ExtraArgs("--mahi-restrictions-override"))
 		case lobster:
 			opts = append(opts, chrome.ExtraArgs("--enable-features=LobsterDogfood,LobsterRightClickMenu,LobsterQuickInsertZeroState,Mahi,FeatureManagementMahi,OrcaDogfood"))
 			opts = append(opts, chrome.ExtraArgs("--mahi-restrictions-override"))
