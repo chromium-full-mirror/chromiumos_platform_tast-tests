@@ -328,3 +328,90 @@ B: LED=7
 		})
 	}
 }
+
+func TestFindPhysicalKeyboardDevInfos(t *testing.T) {
+	const virtKbdEntry = `
+I: Bus=0003 Vendor=1234 Product=5678 Version=0001
+N: Name="Tast virtual keyboard 1234.1"
+P: Phys=Tast virtual keyboard 1234.1
+S: Sysfs=/devices/virtual/input/input9
+U: Uniq=
+H: Handlers=sysrq kbd leds event1
+B: PROP=0
+B: EV=120013
+B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
+B: MSC=10
+B: LED=7
+`
+	const emptyPhysKbdEntry = `
+I: Bus=0011 Vendor=0001 Product=0001 Version=ab83
+N: Name="Synthesized keyboard without phys"
+P: Phys=
+S: Sysfs=/devices/virtual/input/input10
+U: Uniq=
+H: Handlers=sysrq kbd leds event3
+B: PROP=0
+B: EV=120013
+B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
+B: MSC=10
+B: LED=7
+`
+	const servoKbdEntry = `
+I: Bus=0003 Vendor=03eb Product=2042 Version=0111
+N: Name="Google Servo LUFA Keyboard Emulator"
+P: Phys=usb-0000:00:14.0-1.2.4/input0
+S: Sysfs=/devices/platform/usb3/3-1.2.4:1.0/0003:03EB:2042.0003/input/input5
+U: Uniq=
+H: Handlers=sysrq kbd leds event5
+B: PROP=0
+B: EV=120013
+B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
+B: MSC=10
+B: LED=7
+`
+	const vivaldiKbdEntry = `
+I: Bus=0003 Vendor=18d1 Product=5067 Version=0111
+N: Name="Google Spikyrock"
+P: Phys=usb-11200000.usb-1.1/input0
+S: Sysfs=/devices/platform/11200000.usb/0003:18D1:5067.0001/input/input6
+U: Uniq=
+H: Handlers=sysrq kbd leds event6
+B: PROP=0
+B: EV=120013
+B: KEY=402000000 3803078f800d001 feffffdfffefffff fffffffffffffffe
+B: MSC=10
+B: LED=7
+`
+
+	td := testutil.TempDir(t)
+	defer os.RemoveAll(td)
+
+	files := map[string]string{
+		procDevices: virtKbdEntry + emptyPhysKbdEntry + servoKbdEntry + vivaldiKbdEntry,
+		filepath.Join(sysfsDir, "devices/virtual/input/input9/event1/name"):                                       "",
+		filepath.Join(sysfsDir, "devices/virtual/input/input10/event3/name"):                                      "",
+		filepath.Join(sysfsDir, "devices/platform/usb3/3-1.2.4:1.0/0003:03EB:2042.0003/input/input5/event5/name"): "",
+		filepath.Join(sysfsDir, "devices/platform/11200000.usb/0003:18D1:5067.0001/input/input6/event6/name"):     "",
+		filepath.Join(deviceDir, "event1"): "",
+		filepath.Join(deviceDir, "event3"): "",
+		filepath.Join(deviceDir, "event5"): "",
+		filepath.Join(deviceDir, "event6"): "",
+	}
+	if err := testutil.WriteFiles(td, files); err != nil {
+		t.Fatal(err)
+	}
+
+	infos, err := findPhysicalKeyboardDevInfosFromRoot(td)
+	if err != nil {
+		t.Fatalf("findPhysicalKeyboardDevInfosFromRoot(%q) failed: %v", td, err)
+	}
+	if len(infos) != 2 {
+		t.Fatalf("findPhysicalKeyboardDevInfosFromRoot(%q) returned %d keyboards; want 2 (%+v)", td, len(infos), infos)
+	}
+	if want := "/devices/platform/usb3/3-1.2.4:1.0/0003:03EB:2042.0003/input/input5"; infos[0].sysfs != want {
+		t.Errorf("infos[0].sysfs = %q; want %q", infos[0].sysfs, want)
+	}
+	if want := "/devices/platform/11200000.usb/0003:18D1:5067.0001/input/input6"; infos[1].sysfs != want {
+		t.Errorf("infos[1].sysfs = %q; want %q", infos[1].sysfs, want)
+	}
+}

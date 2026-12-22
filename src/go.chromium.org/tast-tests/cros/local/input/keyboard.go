@@ -106,24 +106,38 @@ func findPhysicalKeyboardDevInfo(ctx context.Context) (bool, *devInfo, error) {
 	return findPhysicalKeyboardDevInfoFromRoot(ctx, "")
 }
 
-// findPhysicalKeyboardDevInfoFromRoot reads input devices under root (or "/" when
-// root is empty) and returns the first non-virtual physical keyboard device.
-func findPhysicalKeyboardDevInfoFromRoot(ctx context.Context, root string) (bool, *devInfo, error) {
+// findPhysicalKeyboardDevInfosFromRoot reads input devices under root (or "/" when
+// root is empty) and returns all non-virtual physical keyboard devices.
+func findPhysicalKeyboardDevInfosFromRoot(root string) ([]*devInfo, error) {
 	infos, err := readDevices(root)
 	if err != nil {
-		return false, nil, errors.Wrap(err, "failed to read devices")
+		return nil, errors.Wrap(err, "failed to read devices")
 	}
+	var res []*devInfo
 	for _, info := range infos {
 		// Virtual keyboards created by createVirtual set phys equal to their device
 		// name ("Tast virtual keyboard ..."), so exclude them when searching for a
 		// physical keyboard lest a caller open an ephemeral uinput device node
 		// without owning its backing /dev/uinput descriptor.
 		if info.isKeyboard() && info.phys != "" && !strings.HasPrefix(info.name, virtKbdNamePrefix) {
-			testing.ContextLogf(ctx, "Using existing keyboard device %+v", info)
-			return true, info, nil
+			res = append(res, info)
 		}
 	}
-	return false, nil, nil
+	return res, nil
+}
+
+// findPhysicalKeyboardDevInfoFromRoot reads input devices under root (or "/" when
+// root is empty) and returns the first non-virtual physical keyboard device.
+func findPhysicalKeyboardDevInfoFromRoot(ctx context.Context, root string) (bool, *devInfo, error) {
+	infos, err := findPhysicalKeyboardDevInfosFromRoot(root)
+	if err != nil {
+		return false, nil, err
+	}
+	if len(infos) == 0 {
+		return false, nil, nil
+	}
+	testing.ContextLogf(ctx, "Using existing keyboard device %+v", infos[0])
+	return true, infos[0], nil
 }
 
 // FindPhysicalKeyboard returns the path for the physical keyboard device's /dev/event entry, if present.
@@ -158,6 +172,20 @@ func FindPhysicalKeyboardSysPath(ctx context.Context) (bool, string, error) {
 	}
 
 	return success, path.Join(sysfsDir, info.sysfs), nil
+}
+
+// FindPhysicalKeyboardSysPaths returns the full /sys/devices paths for all physical keyboard devices.
+func FindPhysicalKeyboardSysPaths(ctx context.Context) ([]string, error) {
+	infos, err := findPhysicalKeyboardDevInfosFromRoot("")
+	if err != nil {
+		return nil, err
+	}
+	paths := make([]string, 0, len(infos))
+	for _, info := range infos {
+		testing.ContextLogf(ctx, "Found physical keyboard device %+v", info)
+		paths = append(paths, path.Join(sysfsDir, info.sysfs))
+	}
+	return paths, nil
 }
 
 // FindPowerKeyDevice returns the path to the power key device if the device
