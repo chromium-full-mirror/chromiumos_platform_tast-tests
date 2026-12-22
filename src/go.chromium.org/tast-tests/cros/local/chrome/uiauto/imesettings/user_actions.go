@@ -8,7 +8,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"go.chromium.org/tast-tests/cros/local/chrome/ime"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto"
@@ -182,10 +181,7 @@ func SetPKAutoCorrection(uc *useractions.UserContext, im ime.InputMethod, acLeve
 		}
 		return uiauto.Combine(actionName,
 			setting.OpenInputMethodSetting(uc.TestAPIConn(), im),
-			setting.setPKAutoCorrection(uc.Chrome(), bool(acLevel)),
-			// TODO(b/157686038) A better solution to identify decoder status.
-			// Decoder works async in returning status to frontend IME and self loading.
-			uiauto.Sleep(5*time.Second),
+			setting.setPKAutoCorrection(uc.TestAPIConn(), uc.Chrome(), im, bool(acLevel)),
 			setting.Close,
 		)(ctx)
 	}

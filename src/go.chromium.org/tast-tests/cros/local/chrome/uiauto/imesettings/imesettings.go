@@ -217,19 +217,43 @@ func (i *IMESettings) ChangeKoreanInputASyllableAtATime(cr *chrome.Chrome, expec
 }
 
 // setPKAutoCorrection sets the 'Auto-correction' of PK setting to a specific
-// value.
-func (i *IMESettings) setPKAutoCorrection(cr *chrome.Chrome, expected bool) uiauto.Action {
+// value and waits for the updated pref to propagate to Chrome.
+func (i *IMESettings) setPKAutoCorrection(tconn *chrome.TestConn, cr *chrome.Chrome, im ime.InputMethod, expected bool) uiauto.Action {
 	return func(ctx context.Context) error {
 		// TODO(b/261653159): This only works for PK at the moment, if this function
 		// is used for vk in the future as well, consider updating
 		// IsToggleOptionEnabled to not always match first result.
+		optionFinder := nodewith.Name(string(AutoCorrection)).Role(role.ToggleButton).First()
+		if err := i.WaitUntilExists(optionFinder)(ctx); err != nil {
+			return errors.Wrap(err, "failed to wait until PK auto-correction toggle exists")
+		}
 		if isEnabled, err := i.IsToggleOptionEnabled(ctx, cr, string(AutoCorrection)); err != nil {
 			return err
 		} else if isEnabled == expected {
 			return nil
 		}
-		optionFinder := nodewith.Name(string(AutoCorrection)).First()
-		return i.LeftClick(optionFinder)(ctx)
+		ui := uiauto.New(tconn)
+		if err := uiauto.Combine("set PK auto-correction toggle",
+			ui.MakeVisible(optionFinder),
+			ui.WaitUntilEnabled(optionFinder),
+			ui.LeftClickUntil(optionFinder,
+				ui.WithTimeout(3*time.Second).WaitUntilCheckedState(optionFinder, expected)),
+		)(ctx); err != nil {
+			return err
+		}
+		// Wait for Polymer's afterNextRender -> setPrefValue IPC to persist
+		// the updated pref in Chrome before closing Settings or activating the IME.
+		return testing.Poll(ctx, func(ctx context.Context) error {
+			var settings map[string]interface{}
+			if err := tconn.Call(ctx, &settings, `tast.promisify(chrome.inputMethodPrivate.getSettings)`, im.ID); err != nil {
+				return errors.Wrapf(err, "failed to get IME settings for %q", im.ID)
+			}
+			level, _ := settings["physicalKeyboardAutoCorrectionLevel"].(float64)
+			if enabled := level > 0; enabled != expected {
+				return errors.Errorf("PK auto-correction pref for %q has level %v; want enabled=%t", im.ID, level, expected)
+			}
+			return nil
+		}, &testing.PollOptions{Timeout: 10 * time.Second, Interval: 200 * time.Millisecond})
 	}
 }
 
