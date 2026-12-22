@@ -30,9 +30,11 @@ const (
 	// A value that is big enough so that console data from the raw uart shouldn't have to be broken up to multiple messages in most cases.
 	consoleDataLen = 1024
 
-	// The number of pending console request and responses we can have pending a tast read before
-	// running out of space.
-	consoleQueueSize = 10000
+	// Size of the BufferedConsole read buffer in bytes. Must be large enough to
+	// hold an entire command response (such as a 4-page Ti50 flog dump, which can
+	// exceed 10 KB and reach ~40 KB) while keeping ReadSerialSubmatch regex
+	// rescan overhead bounded on noisy consoles.
+	consoleQueueSize = 64 * 1024
 
 	// Number of times to attempt start session due to operation failures (ex:  ott communication errors)
 	startSessionTrys = 3
