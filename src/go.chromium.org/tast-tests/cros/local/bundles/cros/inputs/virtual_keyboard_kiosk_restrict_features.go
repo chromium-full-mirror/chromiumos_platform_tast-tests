@@ -69,26 +69,28 @@ func VirtualKeyboardKioskRestrictFeatures(ctx context.Context, s *testing.State)
 	ui := uiauto.New(tconn)
 	inputField := testserver.TextAreaInputField
 
-	if err := tconn.Eval(ctx, `chrome.virtualKeyboard.restrictFeatures({
-			             autoCompleteEnabled: false,
-			             autoCorrectEnabled: false,
-			             spellCheckEnabled: false,
-			             voiceInputEnabled: false,
-			             handwritingEnabled: false})`, nil); err != nil {
+	if err := tconn.Call(ctx, nil, `tast.promisify(chrome.virtualKeyboard.restrictFeatures)`, map[string]bool{
+		"autoCompleteEnabled": false,
+		"autoCorrectEnabled":  false,
+		"spellCheckEnabled":   false,
+		"voiceInputEnabled":   false,
+		"handwritingEnabled":  false,
+	}); err != nil {
 		s.Fatal("Failed to set virtual keyboard features disabled (via chrome.virtualKeyboard.restrictFeatures): ", err)
 	}
 
-	defer func() {
+	defer func(ctx context.Context) {
 		// Unset the restrictions after test.
-		if err := tconn.Eval(ctx, `chrome.virtualKeyboard.restrictFeatures({
-			             autoCompleteEnabled: true,
-			             autoCorrectEnabled: true,
-			             spellCheckEnabled: true,
-			             voiceInputEnabled: true,
-			             handwritingEnabled: true})`, nil); err != nil {
-			s.Fatal("Failed to set virtual keyboard features enabled (via chrome.virtualKeyboard.restrictFeatures): ", err)
+		if err := tconn.Call(ctx, nil, `tast.promisify(chrome.virtualKeyboard.restrictFeatures)`, map[string]bool{
+			"autoCompleteEnabled": true,
+			"autoCorrectEnabled":  true,
+			"spellCheckEnabled":   true,
+			"voiceInputEnabled":   true,
+			"handwritingEnabled":  true,
+		}); err != nil {
+			s.Error("Failed to set virtual keyboard features enabled (via chrome.virtualKeyboard.restrictFeatures): ", err)
 		}
-	}()
+	}(cleanupCtx)
 
 	actionName := "Testing different disabled features in Kiosk mode"
 	if err := uiauto.UserAction(actionName,

@@ -81,7 +81,7 @@ func SetCurrentInputMethod(ctx context.Context, tconn *chrome.TestConn, imeID st
 // SetCurrentInputMethodAndWaitWarmUp sets the current input method to the IME identified imeID
 // via chrome.inputMethodPrivate.setCurrentInputMethod API.
 func SetCurrentInputMethodAndWaitWarmUp(ctx context.Context, tconn *chrome.TestConn, imeID string, warmUpTime time.Duration) error {
-	if err := tconn.Call(ctx, nil, `chrome.inputMethodPrivate.setCurrentInputMethod`, imeID); err != nil {
+	if err := tconn.Call(ctx, nil, `tast.promisify(chrome.inputMethodPrivate.setCurrentInputMethod)`, imeID); err != nil {
 		return errors.Wrapf(err, "failed to set current input method to %q", imeID)
 	}
 	return WaitForInputMethodActivatedWithSleep(ctx, tconn, imeID, warmUpTime)

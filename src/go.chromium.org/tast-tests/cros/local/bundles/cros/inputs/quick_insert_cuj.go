@@ -167,7 +167,7 @@ func setUpBookmarksData(tconn *chrome.TestConn, cr *chrome.Chrome, url string) u
 		}
 
 		// Clear the browser history so that this URL only appears as a bookmarks result and not history result.
-		if err := tconn.Eval(ctx, `tast.promisify(chrome.browsingData.removeHistory({"since": 0}))`, nil); err != nil {
+		if err := tconn.Call(ctx, nil, `tast.promisify(chrome.browsingData.removeHistory)`, map[string]int{"since": 0}); err != nil {
 			return errors.Wrap(err, "failed to clear browsing history")
 		}
 
@@ -185,7 +185,7 @@ func setUpOpenTabs(browserUI *browser.Browser, tconn *chrome.TestConn, url strin
 		}
 
 		// Clear the browser history so that this URL only appears as an open tabs result and not history result.
-		if err := tconn.Eval(ctx, `tast.promisify(chrome.browsingData.removeHistory({"since": 0}))`, nil); err != nil {
+		if err := tconn.Call(ctx, nil, `tast.promisify(chrome.browsingData.removeHistory)`, map[string]int{"since": 0}); err != nil {
 			return errors.Wrap(err, "failed to clear browsing history")
 		}
 
@@ -294,7 +294,7 @@ func setUpDoc(ctx context.Context, cr *chrome.Chrome, tconn *chrome.TestConn, ke
 	}
 
 	// Clear the browser history so that this URL only appears as a Drive result and not history result.
-	if err := tconn.Eval(ctx, `tast.promisify(chrome.browsingData.removeHistory({"since": 0}))`, nil); err != nil {
+	if err := tconn.Call(ctx, nil, `tast.promisify(chrome.browsingData.removeHistory)`, map[string]int{"since": 0}); err != nil {
 		return docsHref, errors.Wrap(err, "failed to clear browsing history")
 	}
 

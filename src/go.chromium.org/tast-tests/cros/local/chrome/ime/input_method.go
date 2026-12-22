@@ -6,7 +6,6 @@ package ime
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
@@ -1394,7 +1393,7 @@ func (im InputMethod) setInputMethod(tconn *chrome.TestConn, waitForWarmUp bool)
 			return nil
 		}
 
-		if err := tconn.Call(ctx, nil, `chrome.inputMethodPrivate.setCurrentInputMethod`, fullyQualifiedIMEID); err != nil {
+		if err := tconn.Call(ctx, nil, `tast.promisify(chrome.inputMethodPrivate.setCurrentInputMethod)`, fullyQualifiedIMEID); err != nil {
 			return errors.Wrap(err, "failed to set input method")
 		}
 
@@ -1477,17 +1476,10 @@ func (im InputMethod) actionWithFullyQualifiedID(tconn *chrome.TestConn, f func(
 // Live setting change is not supported because it never happens in a real user environment.
 func (im InputMethod) SetSettings(tconn *chrome.TestConn, settings map[string]interface{}) action.Action {
 	return func(ctx context.Context) error {
-		settingJSON, err := json.Marshal(settings)
-		if err != nil {
-			return errors.Wrapf(err, "failed to read settings: %+v", settings)
+		if settings == nil {
+			settings = map[string]interface{}{}
 		}
-
-		var settingsAPICall = fmt.Sprintf(
-			`chrome.inputMethodPrivate.setSettings(
-					 %q, %s)`,
-			im.ID, settingJSON)
-
-		return tconn.Eval(ctx, settingsAPICall, nil)
+		return tconn.Call(ctx, nil, `tast.promisify(chrome.inputMethodPrivate.setSettings)`, im.ID, settings)
 	}
 }
 

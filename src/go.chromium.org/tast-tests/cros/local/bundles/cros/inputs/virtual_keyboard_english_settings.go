@@ -67,11 +67,11 @@ func VirtualKeyboardEnglishSettings(ctx context.Context, s *testing.State) {
 
 	// Revert settings to default after testing.
 	defer func(ctx context.Context) {
-		if err := tconn.Eval(ctx, `chrome.inputMethodPrivate.setSettings(
-			"xkb:us::eng",
-			{"virtualKeyboardEnableCapitalization": true,
-			"virtualKeyboardAutoCorrectionLevel": 1})`, nil); err != nil {
-			s.Log("Failed to revert language settings")
+		if err := ime.EnglishUS.SetSettings(tconn, map[string]interface{}{
+			"virtualKeyboardEnableCapitalization": true,
+			"virtualKeyboardAutoCorrectionLevel":  ime.AutoCorrectionModest,
+		})(ctx); err != nil {
+			s.Log("Failed to revert language settings: ", err)
 		}
 	}(cleanupCtx)
 
