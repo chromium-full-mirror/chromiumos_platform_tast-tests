@@ -152,7 +152,7 @@ func BatteryCharging(ctx context.Context, s *testing.State) {
 		waitConnectShortCtx, cancelWaitConnectShort := context.WithTimeout(ctx, 5*time.Minute)
 		defer cancelWaitConnectShort()
 		if err := h.WaitConnect(waitConnectShortCtx); err != nil {
-			if errors.As(err, &context.DeadlineExceeded) {
+			if errors.Is(err, context.DeadlineExceeded) {
 				checkAPErr.err = err
 			}
 			s.Fatal("Failed to reconnect to DUT: ", err)
@@ -265,7 +265,7 @@ func BatteryCharging(ctx context.Context, s *testing.State) {
 		}
 
 		if err := waitConnectFromSuspend(ctx, h); err != nil {
-			if errors.As(err, &context.DeadlineExceeded) {
+			if errors.Is(err, context.DeadlineExceeded) {
 				checkAPErr.err = err
 			}
 			s.Fatal("Failed to reconnect to DUT after waking DUT from suspend: ", err)

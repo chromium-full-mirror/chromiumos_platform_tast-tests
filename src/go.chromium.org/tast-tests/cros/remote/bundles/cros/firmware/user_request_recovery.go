@@ -173,7 +173,7 @@ func UserRequestRecovery(ctx context.Context, s *testing.State) {
 	}
 
 	s.Log("Rebooting the DUT")
-	if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !errors.As(err, &context.DeadlineExceeded) {
+	if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !firmware.IsExpectedShutdownSSHErr(err) {
 		s.Fatal("Failed to run reboot command: ", err)
 	}
 	waitDisconnectCtx, cancelWaitDisconnect := context.WithTimeout(ctx, 2*time.Minute)
@@ -230,7 +230,7 @@ func UserRequestRecovery(ctx context.Context, s *testing.State) {
 	expectedUSBBootCount++
 	s.Log("Checking if DUT boots from USB")
 	if err := h.WaitDUTConnectDuringBootFromUSB(ctx, true); err != nil {
-		if errors.As(err, &context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) {
 			bootUSBTimeoutErr.err = err
 		}
 		s.Fatal("Failed to boot from USB: ", err)
@@ -269,7 +269,7 @@ func UserRequestRecovery(ctx context.Context, s *testing.State) {
 	expectedUSBBootCount++
 	s.Log("Checking if DUT boots from USB")
 	if err := h.WaitDUTConnectDuringBootFromUSB(ctx, true); err != nil {
-		if errors.As(err, &context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) {
 			bootUSBTimeoutErr.err = err
 		}
 		s.Fatal("Failed to boot from USB: ", err)

@@ -91,7 +91,7 @@ func BrokenToDev(ctx context.Context, s *testing.State) {
 	}
 
 	s.Log("Rebooting the DUT")
-	if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !errors.As(err, &context.DeadlineExceeded) {
+	if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !firmware.IsExpectedShutdownSSHErr(err) {
 		s.Fatal("Failed to run reboot command: ", err)
 	}
 	waitDisconnectCtx, cancelWaitDisconnect := context.WithTimeout(ctx, 2*time.Minute)
@@ -136,7 +136,7 @@ func BrokenToDev(ctx context.Context, s *testing.State) {
 		case nil:
 			s.Fatal("DUT woke up unexpectedly")
 		default:
-			if !errors.As(err, &context.DeadlineExceeded) {
+			if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
 				s.Fatal("Unexpected error occurred: ", err)
 			}
 		}

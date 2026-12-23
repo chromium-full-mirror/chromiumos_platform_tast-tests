@@ -167,7 +167,7 @@ func performRebootWithECReboot(ctx context.Context, h *firmware.Helper, fromMode
 
 func performRebootWithRebootCmd(ctx context.Context, h *firmware.Helper, fromMode fwCommon.BootMode, DutHasAPIdle bool) error {
 	testing.ContextLog(ctx, "Rebooting the DUT with a reboot command in VT2")
-	if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !errors.As(err, &context.DeadlineExceeded) {
+	if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !firmware.IsExpectedShutdownSSHErr(err) {
 		return errors.Wrap(err, "failed to run reboot command")
 	}
 	waitDisconnectCtx, cancelWaitDisconnect := context.WithTimeout(ctx, 2*time.Minute)
@@ -195,7 +195,7 @@ func performRebootWithRebootCmd(ctx context.Context, h *firmware.Helper, fromMod
 
 func performRebootWithShutdownCmd(ctx context.Context, h *firmware.Helper, fromMode fwCommon.BootMode, DutHasAPIdle bool) error {
 	testing.ContextLog(ctx, "Powering off the DUT with a shutdown command in VT2")
-	if err := h.DUT.Conn().CommandContext(ctx, "shutdown", "-P", "now").Run(); err != nil && !errors.As(err, &context.DeadlineExceeded) {
+	if err := h.DUT.Conn().CommandContext(ctx, "shutdown", "-P", "now").Run(); err != nil && !firmware.IsExpectedShutdownSSHErr(err) {
 		return errors.Wrap(err, "failed to run shutdown command")
 	}
 
@@ -204,7 +204,7 @@ func performRebootWithShutdownCmd(ctx context.Context, h *firmware.Helper, fromM
 	} else if gscReset {
 		// If Ti50 resets to do AP RO verification, run the shutdown command again.
 		testing.ContextLog(ctx, "Run shutdown again to power off the DUT after Ti50 reset")
-		if err := h.DUT.Conn().CommandContext(ctx, "shutdown", "-P", "now").Run(); err != nil && !errors.As(err, &context.DeadlineExceeded) {
+		if err := h.DUT.Conn().CommandContext(ctx, "shutdown", "-P", "now").Run(); err != nil && !firmware.IsExpectedShutdownSSHErr(err) {
 			return errors.Wrap(err, "failed to run shutdown command")
 		}
 	}
@@ -307,7 +307,7 @@ func waitForTi50Reset(ctx context.Context, h *firmware.Helper, reconnectTimeout 
 
 	if pressPowerBTN {
 		testing.ContextLog(ctx, "The DUT is off for AP_IDLE")
-		// wait 5s for EC_RST released and EC finished init
+		// GoBigSleepLint: wait 5s for EC_RST released and EC finished init
 		if err := testing.Sleep(ctx, 5*time.Second); err != nil {
 			return false, errors.Wrap(err, "failed to sleep")
 		}

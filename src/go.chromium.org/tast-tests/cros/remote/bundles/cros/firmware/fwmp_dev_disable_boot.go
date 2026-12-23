@@ -254,7 +254,7 @@ func FwmpDevDisableBoot(ctx context.Context, s *testing.State) {
 	defer cancel()
 	if err := h.WaitConnect(connectCtx); err != nil {
 		// Expect DUT to be disconnected and stuck at the DeveloperToNorm screen.
-		if !errors.As(err, &context.DeadlineExceeded) {
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
 			s.Fatal("Unexpected error occurred while attempting to boot DUT: ", err)
 		}
 
@@ -283,7 +283,7 @@ func FwmpDevDisableBoot(ctx context.Context, s *testing.State) {
 			// If 'Cancel' option is available, moving two options down navigates to 'Power Off'
 			// If 'Cancel' option is disabled, moving two options down navigates to 'Language'
 			if err := h.WaitForPowerStates(ctx, firmware.PowerStateInterval, firmware.PowerStateTimeout, "G3"); err != nil {
-				if !errors.As(err, &context.DeadlineExceeded) {
+				if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
 					s.Fatal("Unexpected error when expecting the DUT at S0: ", err)
 				}
 			} else {

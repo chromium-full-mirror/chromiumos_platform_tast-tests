@@ -182,7 +182,7 @@ func enterDevModeUntrusted(ctx context.Context, h *firmware.Helper) error {
 	case nil:
 		return errors.New("found DUT awake unexpectedly")
 	default:
-		if !errors.As(err, &context.DeadlineExceeded) {
+		if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
 			return errors.Wrap(err, "found unexpected error")
 		}
 	}

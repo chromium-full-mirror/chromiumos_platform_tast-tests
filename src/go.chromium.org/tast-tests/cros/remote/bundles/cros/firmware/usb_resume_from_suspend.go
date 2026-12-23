@@ -150,7 +150,7 @@ func wakeFromSuspend(ctx context.Context, h *firmware.Helper) (retErr error) {
 		case nil:
 			return nil
 		default:
-			if errors.As(err, &context.DeadlineExceeded) && count != len(attempts)-1 {
+			if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) && count != len(attempts)-1 {
 				continue
 			}
 			return errors.Wrap(err, "failed to reconnect to DUT")

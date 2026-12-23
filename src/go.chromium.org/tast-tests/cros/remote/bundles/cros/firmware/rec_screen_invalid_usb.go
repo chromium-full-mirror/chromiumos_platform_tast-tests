@@ -129,7 +129,7 @@ func RecScreenInvalidUSB(ctx context.Context, s *testing.State) {
 		}
 		s.Log("Checking if DUT boots from the USB")
 		if err := h.WaitDUTConnectDuringBootFromUSB(ctx, true); err != nil {
-			if errors.As(err, &context.DeadlineExceeded) {
+			if errors.Is(err, context.DeadlineExceeded) {
 				bootUSBTimeoutErr.err = err
 			}
 			s.Fatal("Failed to boot from USB: ", err)
@@ -270,7 +270,7 @@ func resetDUT(ctx context.Context, h *firmware.Helper, state *firmware.CheckAndS
 		// Applying cold reset with the function h.Servo.SetPowerState could lead to the
 		// 'EC: No data was sent from the pty' error. Call a reboot command instead.
 		testing.ContextLog(ctx, "Rebooting the DUT")
-		if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !errors.As(err, &context.DeadlineExceeded) {
+		if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !firmware.IsExpectedShutdownSSHErr(err) {
 			return errors.Wrap(err, "failed to run reboot command")
 		}
 		waitUnreachableCtx, cancelWaitUnreachable := context.WithTimeout(ctx, 2*time.Minute)
