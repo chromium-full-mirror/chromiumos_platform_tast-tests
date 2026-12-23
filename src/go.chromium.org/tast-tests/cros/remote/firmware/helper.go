@@ -311,7 +311,7 @@ func (h *Helper) powerOnDUT(ctx context.Context, hasEC bool) {
 		if h.WaitForPowerStates(ctx, PowerStateInterval, 5*time.Second, "S0") == nil {
 			return
 		}
-		if state, sErr := h.Servo.GetECSystemPowerState(ctx); sErr == nil && !comparePowerStates(state, "G3", "S5", "AP_POWER_STATE_G3", "AP_POWER_STATE_S5") {
+		if state, sErr := h.Servo.GetECSystemPowerState(ctx); sErr == nil && !comparePowerStates(state, "G3", "S5") {
 			return
 		}
 	} else {
@@ -405,7 +405,7 @@ func (h *Helper) EnsureDUTBooted(ctx context.Context) error {
 		wokeFromOff = true
 	} else if hasEC {
 		if err := h.WaitForPowerStates(ctx, PowerStateInterval, 10*time.Second, "S0"); err != nil {
-			if state, sErr := h.Servo.GetECSystemPowerState(ctx); sErr != nil || comparePowerStates(state, "G3", "S5", "AP_POWER_STATE_G3", "AP_POWER_STATE_S5") {
+			if state, sErr := h.Servo.GetECSystemPowerState(ctx); sErr != nil || comparePowerStates(state, "G3", "S5") {
 				testing.ContextLogf(ctx, "DUT remained in %q after reset; powering on", state)
 				h.powerOnDUT(ctx, hasEC)
 				wokeFromOff = true
@@ -960,22 +960,8 @@ func (h *Helper) WaitForPowerStates(ctx context.Context, interval, timeout time.
 		if err != nil {
 			return errors.Wrap(err, "failed to check powerstate")
 		}
-		pattern := `^AP_POWER_STATE_[A-Z][0-9]+[A-Z]*$`
-		matched, _ := regexp.MatchString(pattern, currPowerState)
-		if matched {
-			new := `[A-Z][0-9]+[A-Z]*$`
-			re := regexp.MustCompile(new)
-			match := re.FindStringSubmatch(currPowerState)
-
-			state := match[0]
-			testing.ContextLog(ctx, "state: ", state)
-			if !comparePowerStates(state, powerStates...) {
-				return errors.Errorf("failed to get expected power state: want %v; got %s", powerStates, state)
-			}
-		} else {
-			if !comparePowerStates(currPowerState, powerStates...) {
-				return errors.Errorf("failed to get expected power state: want %v; got %s", powerStates, currPowerState)
-			}
+		if !comparePowerStates(currPowerState, powerStates...) {
+			return errors.Errorf("failed to get expected power state: want %v; got %s", powerStates, currPowerState)
 		}
 		return nil
 	}, &testing.PollOptions{Timeout: timeout, Interval: interval})

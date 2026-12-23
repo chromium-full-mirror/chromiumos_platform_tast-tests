@@ -188,8 +188,7 @@ func waitForAPOff(ctx context.Context, h *firmware.Helper, rebootName string, wa
 	if err != nil {
 		return errors.Wrap(err, "failed to verify power state remained in G3 or S5")
 	}
-	trimmedState := strings.TrimPrefix(powerState, "AP_POWER_STATE_")
-	if !strings.EqualFold(trimmedState, "G3") && !strings.EqualFold(trimmedState, "S5") {
+	if !strings.EqualFold(powerState, "G3") && !strings.EqualFold(powerState, "S5") {
 		return errors.Errorf("expected DUT to stay in G3 or S5 after %s, got %q", rebootName, powerState)
 	}
 	return nil

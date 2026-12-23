@@ -123,21 +123,8 @@ func ShutdownAndWaitForPowerState(ctx context.Context, pxy *servo.Proxy, dut *du
 		if err != nil {
 			return errors.Wrap(err, "failed to get EC power state")
 		}
-		pattern := `^AP_POWER_STATE_[A-Z][0-9]+[A-Z]*$`
-		matched, _ := regexp.MatchString(pattern, got)
-		if matched {
-			new := `[A-Z][0-9]+[A-Z]*$`
-			re := regexp.MustCompile(new)
-			match := re.FindStringSubmatch(got)
-			state := match[0]
-			testing.ContextLog(ctx, "state: ", match[0])
-			if !strings.EqualFold(state, powerState) {
-				return errors.Wrapf(err, "failed to get expected power state: want %s; got %s", powerState, got)
-			}
-		} else {
-			if !strings.EqualFold(got, powerState) {
-				return errors.Wrapf(err, "failed to get expected power state: want %s; got %s", powerState, got)
-			}
+		if !strings.EqualFold(got, powerState) {
+			return errors.Errorf("failed to get expected power state: want %s; got %s", powerState, got)
 		}
 		testing.ContextLogf(ctx, "Power state found: %s", got)
 		return nil
@@ -156,22 +143,8 @@ func WaitForSuspendState(ctx context.Context, h *firmware.Helper) error {
 		if err != nil {
 			return errors.Wrap(err, "failed to get EC power state")
 		}
-		pattern := `^AP_POWER_STATE_[A-Z][0-9]+[A-Z]*$`
-		matched, _ := regexp.MatchString(pattern, got)
-		if matched {
-			new := `[A-Z][0-9]+[A-Z]*$`
-			re := regexp.MustCompile(new)
-			match := re.FindStringSubmatch(got)
-			state := match[0]
-			testing.ContextLog(ctx, "state: ", state)
-			if !(strings.EqualFold(state, "s0ix")) && !(strings.EqualFold(state, "s3")) {
-				return errors.New("power state is " + got)
-			}
-
-		} else {
-			if !(strings.EqualFold(got, "s0ix")) && !(strings.EqualFold(got, "s3")) {
-				return errors.New("power state is " + got)
-			}
+		if !strings.EqualFold(got, "s0ix") && !strings.EqualFold(got, "s3") {
+			return errors.New("power state is " + got)
 		}
 		testing.ContextLogf(ctx, "Power state found: %s", got)
 		return nil
@@ -308,20 +281,8 @@ func ValidateG3PowerState(ctx context.Context, pxy *servo.Proxy) error {
 			return errors.Wrap(err, "failed to get EC power state")
 		}
 		powerState := "G3"
-		pattern := `^AP_POWER_STATE_[A-Z][0-9]+[A-Z]*$`
-		matched, _ := regexp.MatchString(pattern, got)
-		if matched {
-			new := `[A-Z][0-9]+[A-Z]*$`
-			re := regexp.MustCompile(new)
-			match := re.FindStringSubmatch(got)
-			fmt.Println(match[0])
-			if !strings.Contains(match[0], powerState) {
-				return errors.Wrapf(err, "failed to get expected power state: want %s; got %s", powerState, got)
-			}
-		} else {
-			if !strings.Contains(got, powerState) {
-				return errors.Wrapf(err, "failed to get expected power state: want %s; got %s", powerState, got)
-			}
+		if !strings.Contains(got, powerState) {
+			return errors.Errorf("failed to get expected power state: want %s; got %s", powerState, got)
 		}
 		testing.ContextLogf(ctx, "Power state found: %s", got)
 		return nil

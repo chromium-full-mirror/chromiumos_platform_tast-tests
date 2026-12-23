@@ -134,7 +134,7 @@ func ecSysjumpStressConsecutive(ctx context.Context, h *firmware.Helper, losesPo
 
 func isAPOffState(state string) bool {
 	switch state {
-	case "G3", "S5", "AP_POWER_STATE_G3", "AP_POWER_STATE_S5":
+	case "G3", "S5":
 		return true
 	default:
 		return false

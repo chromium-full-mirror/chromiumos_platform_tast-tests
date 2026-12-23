@@ -442,8 +442,7 @@ func checkECUARTPowerCycle(ecLog string) (bool, error) {
 	for _, m := range matches {
 		st := m[1]
 		if st == "" {
-			st = strings.TrimPrefix(m[2], "SYS_POWER_STATE_")
-			st = strings.TrimPrefix(st, "AP_POWER_STATE_")
+			st = m[2]
 		}
 		if isSuspendWakeTransition(st) {
 			continue
