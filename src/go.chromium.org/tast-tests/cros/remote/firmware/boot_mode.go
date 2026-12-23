@@ -1088,7 +1088,7 @@ func (ms *ModeSwitcher) PowerOff(ctx context.Context) error {
 	}
 	if h.DUT.Connected(ctx) {
 		// Since the DUT will power off, deadline exceeded or exit signal missing is expected here.
-		if err := h.DUT.Conn().CommandContext(powerOffCtx, "poweroff").Run(); err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, &ssh.ExitMissingError{}) {
+		if err := h.DUT.Conn().CommandContext(powerOffCtx, "poweroff").Run(); err != nil && !IsExpectedShutdownSSHErr(err) {
 			return errors.Wrap(err, "DUT poweroff")
 		}
 		h.DUT.Disconnect(ctx)
@@ -1096,7 +1096,7 @@ func (ms *ModeSwitcher) PowerOff(ctx context.Context) error {
 		if err == nil {
 			return nil
 		}
-		if !errors.As(err, &context.DeadlineExceeded) {
+		if !isPowerOffTimeout(ctx, err) {
 			return errors.Wrap(err, "unexpected error in waiting for the dut to reach power-off")
 		}
 		testing.ContextLog(ctx, "Command poweroff failed to power off DUT: ", err)
@@ -1106,6 +1106,13 @@ func (ms *ModeSwitcher) PowerOff(ctx context.Context) error {
 		return errors.Wrap(err, "set power_state:off")
 	}
 	return waitForPowerOff(ctx)
+}
+
+func isPowerOffTimeout(parentCtx context.Context, err error) bool {
+	if err == nil || parentCtx.Err() != nil {
+		return false
+	}
+	return errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "DUT still reachable")
 }
 
 // RunBypasser contains information about how to run a bypasser

@@ -14,15 +14,18 @@ import (
 	"net/http/httptest"
 	"regexp"
 	"slices"
+	"strings"
 	"sync"
 	gotesting "testing"
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	gossh "golang.org/x/crypto/ssh"
 
 	"go.chromium.org/tast-tests/cros/common/servo"
 	"go.chromium.org/tast/core/dut"
 	"go.chromium.org/tast/core/errors"
+	"go.chromium.org/tast/core/ssh"
 )
 
 type fakeServod struct {
@@ -948,5 +951,290 @@ func TestWaitConnectPeriodicEthernetDongleReset(t *gotesting.T) {
 	}
 	if elapsed := gotTimes[1].Sub(gotTimes[0]); elapsed < ethDongleResetInterval {
 		t.Errorf("second dongle reset happened after %v, want >= %v", elapsed, ethDongleResetInterval)
+	}
+}
+
+func newUnreachableDUTHelper(t *gotesting.T, controls map[string]string) *Helper {
+	t.Helper()
+	fs := newFakeServod(controls)
+	t.Cleanup(fs.close)
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen failed: %v", err)
+	}
+	closedAddr := ln.Addr().String()
+	ln.Close()
+
+	d, err := dut.New(closedAddr, "", "", "", nil)
+	if err != nil {
+		t.Fatalf("dut.New failed: %v", err)
+	}
+	h := NewHelperWithoutDUT("", fs.spec(), "", "")
+	h.DUT = d
+	t.Cleanup(func() { h.CloseServo(context.Background()) })
+	return h
+}
+
+func TestWaitDUTConnectDuringBootFromUSBPreservesDeadlineExceeded_b573687699(t *gotesting.T) {
+	origDeadline := context.DeadlineExceeded
+	t.Cleanup(func() {
+		context.DeadlineExceeded = origDeadline
+	})
+
+	origRetryDelay := waitConnectRetryDelay
+	waitConnectRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		waitConnectRetryDelay = origRetryDelay
+	})
+
+	newTestHelper := func(t *gotesting.T, usbBootTimeout time.Duration) *Helper {
+		t.Helper()
+		h := newUnreachableDUTHelper(t, map[string]string{
+			string(servo.DutEthPwrEn): string(servo.On),
+		})
+		h.Config = &Config{USBImageBootTimeout: usbBootTimeout}
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+		return h
+	}
+
+	t.Run("expBoot_true_non_deadline_error_does_not_mutate_sentinel", func(t *gotesting.T) {
+		t.Cleanup(func() { context.DeadlineExceeded = origDeadline })
+		h := newTestHelper(t, 100*time.Millisecond)
+
+		err := h.WaitDUTConnectDuringBootFromUSB(t.Context(), true)
+		if err == nil {
+			t.Fatal("WaitDUTConnectDuringBootFromUSB(true) = nil, want error")
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("WaitDUTConnectDuringBootFromUSB(true) err = %v unexpectedly matches DeadlineExceeded", err)
+		}
+		if strings.Contains(err.Error(), "ccdstate") {
+			t.Errorf("WaitDUTConnectDuringBootFromUSB(true) unexpectedly ran GetAPState on non-deadline error: %v", err)
+		}
+		if context.DeadlineExceeded != origDeadline || context.DeadlineExceeded.Error() != "context deadline exceeded" {
+			t.Fatalf("global context.DeadlineExceeded mutated to %q", context.DeadlineExceeded)
+		}
+	})
+
+	t.Run("expBoot_true_timeout_collects_ap_state_and_preserves_sentinel", func(t *gotesting.T) {
+		t.Cleanup(func() { context.DeadlineExceeded = origDeadline })
+		h := newTestHelper(t, 2050*time.Millisecond)
+
+		err := h.WaitDUTConnectDuringBootFromUSB(t.Context(), true)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitDUTConnectDuringBootFromUSB(true) err = %v; errors.Is(DeadlineExceeded) = false, want true", err)
+		}
+		if !strings.Contains(err.Error(), "ccdstate") {
+			t.Errorf("WaitDUTConnectDuringBootFromUSB(true) timeout err = %v; want GetAPState diagnostic appended", err)
+		}
+		if context.DeadlineExceeded != origDeadline {
+			t.Fatalf("global context.DeadlineExceeded mutated to %q", context.DeadlineExceeded)
+		}
+	})
+
+	t.Run("expBoot_false_non_deadline_error_fails_and_preserves_sentinel", func(t *gotesting.T) {
+		t.Cleanup(func() { context.DeadlineExceeded = origDeadline })
+		h := newTestHelper(t, 100*time.Millisecond)
+
+		err := h.WaitDUTConnectDuringBootFromUSB(t.Context(), false)
+		if err == nil {
+			t.Fatal("WaitDUTConnectDuringBootFromUSB(false) = nil on non-deadline error, want error")
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("WaitDUTConnectDuringBootFromUSB(false) err = %v unexpectedly matches DeadlineExceeded", err)
+		}
+		if context.DeadlineExceeded != origDeadline || context.DeadlineExceeded.Error() != "context deadline exceeded" {
+			t.Fatalf("global context.DeadlineExceeded mutated to %q", context.DeadlineExceeded)
+		}
+	})
+
+	t.Run("expBoot_false_timeout_succeeds_and_preserves_sentinel", func(t *gotesting.T) {
+		t.Cleanup(func() { context.DeadlineExceeded = origDeadline })
+		h := newTestHelper(t, 2050*time.Millisecond)
+
+		if err := h.WaitDUTConnectDuringBootFromUSB(t.Context(), false); err != nil {
+			t.Fatalf("WaitDUTConnectDuringBootFromUSB(false) = %v, want nil on expected timeout", err)
+		}
+		if context.DeadlineExceeded != origDeadline {
+			t.Fatalf("global context.DeadlineExceeded mutated to %q", context.DeadlineExceeded)
+		}
+	})
+
+	t.Run("expBoot_false_parent_canceled_fails", func(t *gotesting.T) {
+		t.Cleanup(func() { context.DeadlineExceeded = origDeadline })
+		h := newTestHelper(t, 5*time.Second)
+
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(30*time.Millisecond, cancel)
+		err := h.WaitDUTConnectDuringBootFromUSB(ctx, false)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("WaitDUTConnectDuringBootFromUSB(false) err = %v; errors.Is(Canceled) = false, want true", err)
+		}
+		if context.DeadlineExceeded != origDeadline {
+			t.Fatalf("global context.DeadlineExceeded mutated to %q", context.DeadlineExceeded)
+		}
+	})
+}
+
+func TestWaitConnectPreservesContextError_b573687699(t *gotesting.T) {
+	origRetryDelay := waitConnectRetryDelay
+	waitConnectRetryDelay = 5 * time.Second
+	t.Cleanup(func() {
+		waitConnectRetryDelay = origRetryDelay
+	})
+
+	t.Run("deadline_exceeded_in_select", func(t *gotesting.T) {
+		h := newUnreachableDUTHelper(t, map[string]string{})
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2050*time.Millisecond)
+		defer cancel()
+		err := h.WaitConnect(ctx)
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitConnect() err = %v; errors.Is(DeadlineExceeded) = false, want true", err)
+		}
+	})
+
+	t.Run("context_canceled_in_select", func(t *gotesting.T) {
+		h := newUnreachableDUTHelper(t, map[string]string{})
+
+		ctx, cancel := context.WithCancel(t.Context())
+		time.AfterFunc(30*time.Millisecond, cancel)
+		err := h.WaitConnect(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("WaitConnect() err = %v; errors.Is(Canceled) = false, want true", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitConnect() err = %v unexpectedly matches DeadlineExceeded", err)
+		}
+	})
+}
+
+func TestWaitForPowerStatesPreservesContextError_b573687699(t *gotesting.T) {
+	t.Run("poll_timeout_on_state_mismatch", func(t *gotesting.T) {
+		fs := newFakeServod(map[string]string{
+			string(servo.ECSystemPowerState): "S0",
+		})
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		defer h.CloseServo(context.Background())
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+
+		err := h.WaitForPowerStates(t.Context(), 10*time.Millisecond, 50*time.Millisecond, "G3")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitForPowerStates() err = %v; errors.Is(DeadlineExceeded) = false, want true", err)
+		}
+	})
+
+	t.Run("servo_rpc_fault_not_tagged_as_deadline_exceeded", func(t *gotesting.T) {
+		// Omit ec_system_powerstate so fakeServod returns an XML-RPC fault on get.
+		fs := newFakeServod(map[string]string{})
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		defer h.CloseServo(context.Background())
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+
+		err := h.WaitForPowerStates(t.Context(), 10*time.Millisecond, 50*time.Millisecond, "G3")
+		if err == nil {
+			t.Fatal("WaitForPowerStates() = nil on servo fault, want error")
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitForPowerStates() err = %v unexpectedly matches DeadlineExceeded on servo RPC fault", err)
+		}
+	})
+
+	t.Run("canceled_context", func(t *gotesting.T) {
+		fs := newFakeServod(map[string]string{
+			string(servo.ECSystemPowerState): "S0",
+		})
+		defer fs.close()
+
+		h := NewHelperWithoutDUT("", fs.spec(), "", "")
+		defer h.CloseServo(context.Background())
+		if err := h.RequireServo(t.Context()); err != nil {
+			t.Fatalf("RequireServo failed: %v", err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := h.WaitForPowerStates(ctx, 10*time.Millisecond, time.Second, "G3")
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("WaitForPowerStates() err = %v; errors.Is(Canceled) = false, want true", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("WaitForPowerStates() err = %v unexpectedly matches DeadlineExceeded", err)
+		}
+	})
+}
+
+func TestIsExpectedShutdownSSHErr_b573687699(t *gotesting.T) {
+	origDeadline := context.DeadlineExceeded
+	t.Cleanup(func() { context.DeadlineExceeded = origDeadline })
+
+	cases := []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "deadline_exceeded", err: context.DeadlineExceeded, want: true},
+		{name: "wrapped_deadline", err: errors.Wrap(context.DeadlineExceeded, "ssh"), want: true},
+		{name: "exit_missing", err: &ssh.ExitMissingError{}, want: true},
+		{name: "wrapped_exit_missing", err: errors.Wrap(&ssh.ExitMissingError{}, "ssh"), want: true},
+		{name: "canceled", err: context.Canceled, want: false},
+		{name: "exit_error", err: &gossh.ExitError{}, want: false},
+		{name: "other", err: errors.New("permission denied"), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *gotesting.T) {
+			if got := IsExpectedShutdownSSHErr(tc.err); got != tc.want {
+				t.Errorf("IsExpectedShutdownSSHErr(%v) = %v, want %v", tc.err, got, tc.want)
+			}
+			if context.DeadlineExceeded != origDeadline {
+				t.Fatalf("global context.DeadlineExceeded mutated to %q", context.DeadlineExceeded)
+			}
+		})
+	}
+}
+
+func TestIsPowerOffTimeout_b573687699(t *gotesting.T) {
+	cases := []struct {
+		name      string
+		parentErr error
+		err       error
+		want      bool
+	}{
+		{name: "nil", err: nil, want: false},
+		{name: "deadline_exceeded", err: errors.Wrap(context.DeadlineExceeded, "poll"), want: true},
+		{name: "dut_still_reachable", err: errors.New("DUT still reachable after 3m0s"), want: true},
+		{name: "parent_canceled", parentErr: context.Canceled, err: context.DeadlineExceeded, want: false},
+		{name: "parent_deadline_exceeded", parentErr: context.DeadlineExceeded, err: context.DeadlineExceeded, want: false},
+		{name: "unexpected_error", err: errors.New("servo rpc fault"), want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *gotesting.T) {
+			ctx := t.Context()
+			switch tc.parentErr {
+			case context.Canceled:
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			case context.DeadlineExceeded:
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithDeadline(ctx, time.Now().Add(-time.Second))
+				defer cancel()
+			}
+			if got := isPowerOffTimeout(ctx, tc.err); got != tc.want {
+				t.Errorf("isPowerOffTimeout(parentErr=%v, %v) = %v, want %v", tc.parentErr, tc.err, got, tc.want)
+			}
+		})
 	}
 }

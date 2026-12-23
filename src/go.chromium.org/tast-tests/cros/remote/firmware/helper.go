@@ -955,18 +955,29 @@ func checkUSBStorage(ctx context.Context, usbInfo string, minimalSize float64) e
 // WaitForPowerStates polls for DUT to get to a specific powerstate
 func (h *Helper) WaitForPowerStates(ctx context.Context, interval, timeout time.Duration, powerStates ...string) error {
 	// Try reading the power state from the EC.
+	stateMismatch := false
 	err := testing.Poll(ctx, func(c context.Context) error {
 		currPowerState, err := h.Servo.GetECSystemPowerState(ctx)
 		if err != nil {
+			stateMismatch = false
 			return errors.Wrap(err, "failed to check powerstate")
 		}
 		if !comparePowerStates(currPowerState, powerStates...) {
+			stateMismatch = true
 			return errors.Errorf("failed to get expected power state: want %v; got %s", powerStates, currPowerState)
 		}
+		stateMismatch = false
 		return nil
 	}, &testing.PollOptions{Timeout: timeout, Interval: interval})
 	if err != nil {
-		return errors.Errorf("failed to get one of %v power state: %s", powerStates, err)
+		cause := ctx.Err()
+		if cause == nil && stateMismatch {
+			cause = context.DeadlineExceeded
+		}
+		if cause != nil && !errors.Is(err, cause) {
+			err = errors.Join(cause, err)
+		}
+		return errors.Wrapf(err, "failed to get one of %v power state", powerStates)
 	}
 	return nil
 }
@@ -1087,10 +1098,13 @@ func (h *Helper) WaitConnect(ctx context.Context, opts ...WaitConnectOption) err
 		select {
 		case <-time.After(waitConnectRetryDelay):
 		case <-ctx.Done():
-			if err.Error() == ctx.Err().Error() {
+			if errors.Is(err, ctx.Err()) {
 				return err
 			}
-			return errors.Wrapf(err, "context error = %v", ctx.Err())
+			if err.Error() == ctx.Err().Error() {
+				return ctx.Err()
+			}
+			return errors.Wrapf(ctx.Err(), "last connect error (%s)", err.Error())
 		}
 	}
 }
@@ -1686,7 +1700,7 @@ func (h *Helper) getUSBModelAndSerial(ctx context.Context, usbdev string) (strin
 func (h *Helper) WaitDUTConnectDuringBootFromUSB(ctx context.Context, expBoot bool) (retErr error) {
 	if expBoot {
 		defer func() {
-			if errors.As(retErr, &context.DeadlineExceeded) {
+			if errors.Is(retErr, context.DeadlineExceeded) {
 				apPower, screenState, err := h.Servo.GetAPState(ctx)
 				if err != nil {
 					retErr = errors.Join(retErr, err)
@@ -1742,7 +1756,7 @@ func (h *Helper) WaitDUTConnectDuringBootFromUSB(ctx context.Context, expBoot bo
 		return errors.Wrap(err, "expected DUT at the firmware screen. But, DUT booted to the welcome page")
 	default:
 		if !expBoot {
-			if !errors.As(err, &context.DeadlineExceeded) {
+			if ctx.Err() != nil || !errors.Is(err, context.DeadlineExceeded) {
 				return errors.Wrap(err, "expected dut disconnected")
 			}
 			return nil
@@ -2542,6 +2556,14 @@ func (h *Helper) BootToRecoveryMode(ctx context.Context, state *CheckAndSetServo
 	return nil
 }
 
+// IsExpectedShutdownSSHErr reports whether err from an SSH reboot, poweroff,
+// or shutdown command is an expected timeout or session drop while the DUT
+// powers down.
+func IsExpectedShutdownSSHErr(err error) bool {
+	var exitMissing *ssh.ExitMissingError
+	return errors.Is(err, context.DeadlineExceeded) || errors.As(err, &exitMissing)
+}
+
 // RebootWithSSHCommand sends a reboot command via SSH to reboot the DUT.
 func (h *Helper) RebootWithSSHCommand(ctx context.Context, fromMode fwCommon.BootMode) (retErr error) {
 	defer func() {
@@ -2557,7 +2579,7 @@ func (h *Helper) RebootWithSSHCommand(ctx context.Context, fromMode fwCommon.Boo
 		return errors.Wrap(err, "failed to close rpc connection")
 	}
 	testing.ContextLog(ctx, "Rebooting the DUT")
-	if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !errors.As(err, &context.DeadlineExceeded) {
+	if err := h.DUT.Conn().CommandContext(ctx, "reboot").Run(); err != nil && !IsExpectedShutdownSSHErr(err) {
 		return errors.Wrap(err, "failed to run reboot command")
 	}
 	waitDisconnectCtx, cancelWaitDisconnect := context.WithTimeout(ctx, 2*time.Minute)
@@ -3094,7 +3116,7 @@ func (h *Helper) GSCResetAfterWPEnable(ctx context.Context, dutFeatures *protoco
 	}
 
 	// Ti50 should reboot when it sees the AP shut down.
-	if err := h.DUT.Conn().CommandContext(ctx, "shutdown", "-P", "now").Run(); err != nil && !errors.As(err, &context.DeadlineExceeded) {
+	if err := h.DUT.Conn().CommandContext(ctx, "shutdown", "-P", "now").Run(); err != nil && !IsExpectedShutdownSSHErr(err) {
 		return errors.Wrap(err, "failed to run shutdown command")
 	}
 
