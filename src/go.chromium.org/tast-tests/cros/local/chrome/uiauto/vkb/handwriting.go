@@ -336,6 +336,19 @@ func (sg *strokeGroup) downsample(minDist float64) {
 	}
 }
 
+// minStrokeSegmentInterval is the minimum wall-clock interval between
+// consecutive pointer moves within a downsampled handwriting stroke. Passing a
+// short duration (e.g. 10ms) to mouse.Move does not pace delivery on 60Hz
+// displays because AutotestPrivateMouseMoveFunction floors
+// duration / frame_interval to 1 instant step (0ms delay). On fast x86_64 CPUs
+// (e.g. reven, rex), unpaced downsampled floating-mode strokes finish in
+// ~40-80ms total, starving Longform's spring-mass PositionModeler so arches
+// collapse and letters split across lines ("hello" -> "hll e o" / "hell o").
+// At 4px minimum spacing, 15ms/segment yields ~267px/s (~13x faster than
+// Longform's long-press threshold) while adding 0ms overhead on slower ARM/VM
+// devices whose mouse.Move RPC already takes >= 15ms.
+const minStrokeSegmentInterval = 15 * time.Millisecond
+
 // drawStrokes draws the strokes into the handwriting input.
 func drawStrokes(ctx context.Context, tconn *chrome.TestConn, sg *strokeGroup) error {
 	cleanupCtx := ctx
@@ -353,10 +366,17 @@ func drawStrokes(ctx context.Context, tconn *chrome.TestConn, sg *strokeGroup) e
 
 	// Draw the strokes into the handwriting input.
 	for _, s := range sg.strokes {
+		var lastMove time.Time
 		for i, p := range s.points {
-			// Move immediately between downsampled points; each autotestPrivate
-			// RPC already paces pointer delivery without risking long-press
-			// timeouts on slow devices or narrow floating canvases.
+			if i > 0 {
+				if wait := minStrokeSegmentInterval - time.Since(lastMove); wait > 0 {
+					// GoBigSleepLint: Pace stroke segments for Longform's PositionModeler on fast CPUs.
+					if err := testing.Sleep(ctx, wait); err != nil {
+						return errors.Wrap(err, "failed to pace handwriting stroke")
+					}
+				}
+			}
+			lastMove = time.Now()
 			if err := mouse.Move(tconn, p.toCoordsPoint(), 0)(ctx); err != nil {
 				return errors.Wrap(err, "failed to move mouse")
 			}
@@ -366,6 +386,7 @@ func drawStrokes(ctx context.Context, tconn *chrome.TestConn, sg *strokeGroup) e
 					return errors.Wrap(err, "failed to click mouse")
 				}
 				pressed = true
+				lastMove = time.Now()
 			}
 		}
 		// After going through all the points for a single stroke, release the left mouse button.
