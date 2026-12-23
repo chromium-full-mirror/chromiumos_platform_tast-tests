@@ -19,6 +19,7 @@ import (
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto"
 	"go.chromium.org/tast-tests/cros/local/chrome/uiauto/vkb"
 	"go.chromium.org/tast-tests/cros/local/chrome/useractions"
+	"go.chromium.org/tast-tests/cros/local/input"
 	"go.chromium.org/tast-tests/cros/local/inputs/inputactions"
 	"go.chromium.org/tast/core/ctxutil"
 	"go.chromium.org/tast/core/errors"
@@ -473,6 +474,7 @@ type inputsFixtureImpl struct {
 	tconn     *chrome.TestConn
 	recorder  *uiauto.ScreenRecorder
 	uc        *useractions.UserContext
+	kb        *input.KeyboardEventWriter // Virtual USB keyboard keeping touch VK suppressed on keyboardless clamshell devices
 }
 
 func (f *inputsFixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) interface{} {
@@ -534,6 +536,36 @@ func (f *inputsFixtureImpl) SetUp(ctx context.Context, s *testing.FixtState) int
 	cleanupCtx := ctx
 	ctx, cancel := ctxutil.Shorten(ctx, 5*time.Second)
 	defer cancel()
+
+	// On detachable tablets without a keyboard attached (e.g. krane without
+	// Hammer), Ash's VirtualKeyboardController still enables the auto-popping
+	// touch VK even under --force-tablet-mode=clamshell because neither an
+	// internal nor an external keyboard is present. Hold a fixture-scoped
+	// virtual USB keyboard so ClamshellNonVK* fixtures suppress auto-popped
+	// touch VK on field focus while still allowing shelf-triggered VK modes
+	// (such as handwriting or voice). Previously, StartFromKB's leaked uinput
+	// keyboard masked this until crrev.com/c/9005851 closed it.
+	if f.dm == clamshellMode && !f.vkEnabled {
+		foundKB, _, err := input.FindPhysicalKeyboard(ctx)
+		if err != nil {
+			s.Fatal("Failed to check for physical keyboard: ", err)
+		}
+		if !foundKB {
+			kb, err := input.VirtualKeyboard(ctx)
+			if err != nil {
+				s.Fatal("Failed to create virtual keyboard for clamshell fixture: ", err)
+			}
+			f.kb = kb
+			defer func() {
+				if s.HasError() {
+					if err := f.kb.Close(cleanupCtx); err != nil {
+						s.Log("Failed to close virtual keyboard: ", err)
+					}
+					f.kb = nil
+				}
+			}()
+		}
+	}
 
 	cr, err := chrome.New(ctx, opts...)
 	if err != nil {
@@ -716,6 +748,12 @@ func (f *inputsFixtureImpl) TearDown(ctx context.Context, s *testing.FixtState) 
 	}
 	f.cr = nil
 	f.tconn = nil
+	if f.kb != nil {
+		if err := f.kb.Close(ctx); err != nil {
+			s.Log("Failed to close virtual keyboard: ", err)
+		}
+		f.kb = nil
+	}
 }
 
 func inputsFixture(dm deviceMode, vkEnabled, restart bool, opts ...chromeOpts) testing.FixtureImpl {
